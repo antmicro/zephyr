@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <zephyr/linker/devicetree_regions.h>
 #include <stdlib.h>
 #include <zephyr/kernel.h>
 #include <zephyr/init.h>
@@ -82,7 +83,11 @@ K_APPMEM_PARTITION_DEFINE(z_malloc_partition);
 #   define HEAP_SIZE	ROUND_UP(CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE, HEAP_ALIGN)
 #   define HEAP_BASE	POINTER_TO_UINT(malloc_arena)
 
+#if defined(CONFIG_BOARD_STM32H747I_DISCO)
+static Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_NODELABEL(sdram2))) unsigned char __aligned(HEAP_ALIGN) malloc_arena[HEAP_SIZE];
+#else
 static POOL_SECTION unsigned char __aligned(HEAP_ALIGN) malloc_arena[HEAP_SIZE];
+#endif
 
 #  else /* CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE > 0 */
 
