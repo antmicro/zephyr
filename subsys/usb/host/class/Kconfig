@@ -3,3 +3,4 @@
 
 rsource "Kconfig.uvc"
 rsource "Kconfig.uac2"
+rsource "Kconfig.hid_boot"
