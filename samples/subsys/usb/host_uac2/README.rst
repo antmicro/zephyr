@@ -341,3 +341,6 @@ Known Limitations
 - Only UAC2 devices are supported (UAC1 devices will not work)
 - Maximum 8 concurrent UAC2 devices (configurable)
 - Only Format Type I is supported (most USB headsets/speakers/microphones)
+- Clock Multipliers are not supported (the multiplication factor is always 1)
+- Clock Selectors are limited just to the first choice
+- Feedback and Implicit Feedback Endpoints are not supported and will be ignored
