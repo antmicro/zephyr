@@ -8,10 +8,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <stdlib.h>
 
 #include <zephyr/device.h>
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/usb/usbh.h>
 #include <zephyr/usb/class/usbh_uac2.h>
@@ -22,7 +24,8 @@ USBH_CONTROLLER_DEFINE(uhs_ctx, DEVICE_DT_GET(DT_NODELABEL(zephyr_uhc0)));
 
 /* Sine wave generation parameters */
 #define SINE_TONE_FREQUENCY_HZ			1000
-#define SINE_TONE_AMPLITUDE			16000
+#define SINE_TONE_AMPLITUDE_16                  16000
+#define SINE_TONE_AMPLITUDE_24                  (SINE_TONE_AMPLITUDE_16 << 8)
 
 /* Host volume level range */
 #define HOST_MIN_VOLUME				0
@@ -334,8 +337,7 @@ static void init_sine_wave(struct sine_wave_ctx *ctx,
 	ctx->phase_increment = 2.0 * 3.14159265358979323846 * SINE_TONE_FREQUENCY_HZ / sample_rate;
 }
 
-/* Generate sine wave samples */
-static uint16_t generate_sine_wave(uint8_t *buffer, uint16_t max_len, void *user_data)
+static uint16_t generate_sine_wave_16(uint8_t *buffer, uint16_t max_len, void *user_data)
 {
 	struct sine_wave_ctx *ctx = (struct sine_wave_ctx *)user_data;
 	uint16_t bytes_per_frame = ctx->channels * ctx->bytes_per_sample;
@@ -346,14 +348,9 @@ static uint16_t generate_sine_wave(uint8_t *buffer, uint16_t max_len, void *user
 	double sine_value;
 	int16_t sample;
 
-	if (ctx->bytes_per_sample != 2) {
-		memset(buffer, 0, actual_len);
-		return actual_len;
-	}
-
 	for (uint16_t frame = 0; frame < num_frames; frame++) {
 		sine_value = sin(ctx->phase);
-		sample = (int16_t)(sine_value * SINE_TONE_AMPLITUDE);
+		sample = (int16_t)(sine_value * SINE_TONE_AMPLITUDE_16);
 
 		for (uint8_t ch = 0; ch < ctx->channels; ch++) {
 			samples_16[sample_idx++] = sample;
@@ -366,6 +363,49 @@ static uint16_t generate_sine_wave(uint8_t *buffer, uint16_t max_len, void *user
 	}
 
 	return actual_len;
+}
+
+static uint16_t generate_sine_wave_24(uint8_t *buffer, uint16_t max_len, void *user_data)
+{
+	struct sine_wave_ctx *ctx = (struct sine_wave_ctx *)user_data;
+	uint16_t bytes_per_frame = ctx->channels * ctx->bytes_per_sample;
+	uint16_t num_frames = max_len / bytes_per_frame;
+	uint16_t actual_len = num_frames * bytes_per_frame;
+	uint16_t sample_idx = 0;
+	double sine_value;
+	int32_t sample;
+
+	for (uint16_t frame = 0; frame < num_frames; frame++) {
+		sine_value = sin(ctx->phase);
+		sample = (int32_t)(sine_value * SINE_TONE_AMPLITUDE_24);
+
+		for (uint8_t ch = 0; ch < ctx->channels; ch++) {
+			sys_put_le24(sample, &buffer[sample_idx * 3]);
+			sample_idx++;
+		}
+
+		ctx->phase += ctx->phase_increment;
+		if (ctx->phase >= 2.0 * 3.14159265358979323846) {
+			ctx->phase -= 2.0 * 3.14159265358979323846;
+		}
+	}
+
+	return actual_len;
+}
+
+/* Generate sine wave samples */
+static uint16_t generate_sine_wave(uint8_t *buffer, uint16_t max_len, void *user_data)
+{
+	struct sine_wave_ctx *ctx = (struct sine_wave_ctx *)user_data;
+
+	if (ctx->bytes_per_sample == 2) {
+		return generate_sine_wave_16(buffer, max_len, user_data);
+	} else if (ctx->bytes_per_sample == 3) {
+		return generate_sine_wave_24(buffer, max_len, user_data);
+	}
+
+	LOG_ERR("%u bits per sample is not supported in this demo.", ctx->bytes_per_sample * 8);
+	return max_len;
 }
 
 static uint16_t audio_in_callback(uint8_t *data, uint16_t len, void *user_data)
