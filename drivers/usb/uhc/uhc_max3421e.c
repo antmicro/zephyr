@@ -282,6 +282,19 @@ static ALWAYS_INLINE int max3421e_hxfr_start(const struct device *dev,
 	return max3421e_write_byte(dev, MAX3421E_REG_HXFR, priv->hxfr);
 }
 
+static int max3421e_update_hrsl_hirq(const struct device *dev)
+{
+	struct max3421e_data *priv = uhc_get_private(dev);
+	int err;
+
+	err = max3421e_read_hirq(dev, MAX3421E_REG_HRSL, &priv->hrsl, 1, true);
+	/* Consider only enabled interrupts and RCVDAV bit (see RCVBC description) */
+	priv->hirq &= priv->hien | MAX3421E_RCVDAV;
+	LOG_DBG("HIRQ 0x%02x HRSLT %d", priv->hirq, MAX3421E_HRSLT(priv->hrsl));
+
+	return err;
+}
+
 static int max3421e_xfer_data(const struct device *dev,
 			      struct net_buf *const buf,
 			      const uint8_t ep)
@@ -314,6 +327,61 @@ static int max3421e_xfer_data(const struct device *dev,
 		 */
 		net_buf_pull(buf, len);
 		ret = max3421e_hxfr_start(dev, MAX3421E_HXFR_BULKOUT(ep_idx));
+	}
+
+	return ret;
+}
+
+static int max3421e_xfer_iso_data(const struct device *dev,
+			      	  struct net_buf *const buf,
+			      	  const uint8_t ep)
+{
+	struct max3421e_data *priv = uhc_get_private(dev);
+	const uint8_t ep_idx = USB_EP_GET_IDX(ep);
+	int ret;
+
+	if (USB_EP_DIR_IS_IN(ep)) {
+		LOG_DBG("bulk in %p %u", buf, net_buf_tailroom(buf));
+		ret = max3421e_hxfr_start(dev, MAX3421E_HXFR_ISOIN(ep_idx));
+	} else {
+		/* TODO: Split ISO IN and ISO OUT into separate functions. */
+		/* Here we divide buf->len and round up, but also we need to consider the special
+		 * case: if the transfer width is divisible by 64 bytes, we need to write SNDBC to
+		 * zero. Considering that, we are left with just a division and +1.*/
+		const uint32_t spi_tx_count = buf->len / MAX3421E_MAX_EP_SIZE + 1;
+
+		for (uint32_t spi_tx = 0; spi_tx < spi_tx_count; spi_tx++) {
+			const size_t len = MIN(MAX3421E_MAX_EP_SIZE, buf->len);
+			LOG_DBG("iso out %p %u/%u", buf, len, buf->len);
+			if (len != 0) {
+				ret = max3421e_write(dev, MAX3421E_REG_SNDFIFO, buf->data, len);
+				if (ret != 0) {
+					return ret;
+				}
+				net_buf_pull(buf, len);
+			}
+			ret = max3421e_write_byte(dev, MAX3421E_REG_SNDBC, len);
+			if (ret != 0) {
+				return ret;
+			}
+
+			if (spi_tx_count <= 3 ? (spi_tx == spi_tx_count - 1) : (spi_tx == 1)) {
+				ret = max3421e_hxfr_start(dev, MAX3421E_HXFR_ISOOUT(ep_idx));
+				if (ret != 0) {
+					return ret;
+				}
+			}
+			/*
+			 * There is a reason to check if the FIFO is ready to be loaded only if both
+			 * of them were filled and this is not the last SPI transfer.
+			 */
+			if (spi_tx >= 1 && spi_tx < spi_tx_count - 1) {
+				max3421e_update_hrsl_hirq(dev);
+				while (!(priv->hirq & MAX3421E_SNDBAV)) {
+					max3421e_update_hrsl_hirq(dev);
+				}
+			}
+		}
 	}
 
 	return ret;
@@ -391,6 +459,19 @@ static int max3421e_xfer_bulk(const struct device *dev,
 	return max3421e_xfer_data(dev, buf, xfer->ep);
 }
 
+static int max3421e_xfer_iso(const struct device *dev,
+			     struct uhc_transfer *const xfer)
+{
+	struct net_buf *buf = xfer->buf;
+
+	if (buf == NULL) {
+		LOG_ERR("No buffer to handle");
+		return -ENODATA;
+	}
+
+	return max3421e_xfer_iso_data(dev, buf, xfer->ep);
+}
+
 static int max3421e_xfer_interrupt(const struct device *dev,
 				   struct uhc_transfer *const xfer,
 				   const uint8_t hrsl)
@@ -453,7 +534,7 @@ static int max3421e_schedule_xfer(const struct device *dev)
 	case USB_EP_TYPE_BULK:
 		return max3421e_xfer_bulk(dev, priv->last_xfer, hrsl);
 	case USB_EP_TYPE_ISO:
-		LOG_WRN("Iso xfers not implemeted yet, treating as interrupt xfer");
+		return max3421e_xfer_iso(dev, priv->last_xfer);
 	case USB_EP_TYPE_INTERRUPT:
 		return max3421e_xfer_interrupt(dev, priv->last_xfer, hrsl);
 	default:
@@ -513,8 +594,9 @@ static int max3421e_hrslt_success(const struct device *dev)
 		finished = true;
 		break;
 	case MAX3421E_HXFR_TYPE_ISOOUT:
-		LOG_ERR("ISO OUT is not implemented");
-		k_panic();
+		if (buf->len == 0) {
+			finished = true;
+		}
 		break;
 	case MAX3421E_HXFR_TYPE_ISOIN:
 		LOG_ERR("ISO IN is not implemented");
@@ -617,7 +699,11 @@ static int max3421e_handle_hxfrdn(const struct device *dev)
 		max3421e_xfer_drop_active(dev, -EPIPE);
 		break;
 	case MAX3421E_HR_TOGERR:
-		LOG_WRN("Toggle error");
+		if (xfer->type == USB_EP_TYPE_ISO) {
+			LOG_WRN("ISO over/underrun");
+		} else {
+			LOG_WRN("Toggle error");
+		}
 		break;
 	case MAX3421E_HR_SUCCESS:
 		ret = max3421e_hrslt_success(dev);
@@ -700,19 +786,6 @@ static int max3421e_sof_enable(const struct device *dev)
 	priv->mode |= MAX3421E_SOFKAENAB;
 
 	return max3421e_write_byte(dev, MAX3421E_REG_MODE, priv->mode);
-}
-
-static int max3421e_update_hrsl_hirq(const struct device *dev)
-{
-	struct max3421e_data *priv = uhc_get_private(dev);
-	int err;
-
-	err = max3421e_read_hirq(dev, MAX3421E_REG_HRSL, &priv->hrsl, 1, true);
-	/* Consider only enabled interrupts and RCVDAV bit (see RCVBC description) */
-	priv->hirq &= priv->hien | MAX3421E_RCVDAV;
-	LOG_DBG("HIRQ 0x%02x HRSLT %d", priv->hirq, MAX3421E_HRSLT(priv->hrsl));
-
-	return err;
 }
 
 static int max3421e_bus_sample(const struct device *dev)
@@ -1065,7 +1138,7 @@ static int max3421e_hien_setup(const struct device *dev)
 	/* Host interrupts enabled by default */
 	const uint8_t hien = MAX3421E_HXFRDN | MAX3421E_FRAME |
 			     MAX3421E_CONDET | MAX3421E_RWU |
-			     MAX3421E_BUSEVENT;
+			     MAX3421E_BUSEVENT | MAX3421E_SNDBAV;
 	struct max3421e_data *priv = uhc_get_private(dev);
 	uint8_t tmp;
 	int ret;
