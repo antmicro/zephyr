@@ -39,6 +39,7 @@ struct max3421e_data {
 	struct gpio_callback gpio_cb;
 	struct uhc_transfer *last_xfer;
 	struct k_sem irq_sem;
+	uint64_t last_sof_time;
 	uint32_t frame_number;
 	atomic_t state;
 	uint16_t tog_in;
@@ -332,54 +333,63 @@ static int max3421e_xfer_data(const struct device *dev,
 	return ret;
 }
 
-static int max3421e_xfer_iso_data(const struct device *dev,
-			      	  struct net_buf *const buf,
-			      	  const uint8_t ep)
+static int max3421e_rx_iso_data(const struct device *dev, struct net_buf *const buf,
+				const uint8_t ep)
+{
+	const uint8_t ep_idx = USB_EP_GET_IDX(ep);
+
+	LOG_DBG("iso in %p %u", buf, net_buf_tailroom(buf));
+	return max3421e_hxfr_start(dev, MAX3421E_HXFR_ISOIN(ep_idx));
+}
+
+static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const buf,
+				const uint8_t ep)
 {
 	struct max3421e_data *priv = uhc_get_private(dev);
 	const uint8_t ep_idx = USB_EP_GET_IDX(ep);
 	int ret;
 
-	if (USB_EP_DIR_IS_IN(ep)) {
-		LOG_DBG("bulk in %p %u", buf, net_buf_tailroom(buf));
-		ret = max3421e_hxfr_start(dev, MAX3421E_HXFR_ISOIN(ep_idx));
-	} else {
-		/* TODO: Split ISO IN and ISO OUT into separate functions. */
-		/* Here we divide buf->len and round up, but also we need to consider the special
-		 * case: if the transfer width is divisible by 64 bytes, we need to write SNDBC to
-		 * zero. Considering that, we are left with just a division and +1.*/
-		const uint32_t spi_tx_count = buf->len / MAX3421E_MAX_EP_SIZE + 1;
+	/*
+	 * MAX3421E detects the end of the ISO transfer by the amount of data we've loaded in its
+	 * FIFO: if it is less than MAX3421E_MAX_EP_SIZE bytes, MAX3421E finishes the ISO transfer.
+	 * Special care is needed if the transfer size is divisible by MAX3421E_MAX_EP_SIZE. In that
+	 * case we are required to send zero bytes of data (that is, write zero to SNDBC).
+	 */
+	const uint32_t spi_tx_count = (buf->len / MAX3421E_MAX_EP_SIZE) + 1;
 
-		for (uint32_t spi_tx = 0; spi_tx < spi_tx_count; spi_tx++) {
-			const size_t len = MIN(MAX3421E_MAX_EP_SIZE, buf->len);
-			LOG_DBG("iso out %p %u/%u", buf, len, buf->len);
-			if (len != 0) {
-				ret = max3421e_write(dev, MAX3421E_REG_SNDFIFO, buf->data, len);
-				if (ret != 0) {
-					return ret;
-				}
-				net_buf_pull(buf, len);
+	for (uint32_t spi_tx = 0; spi_tx < spi_tx_count; spi_tx++) {
+		const size_t len = MIN(MAX3421E_MAX_EP_SIZE, buf->len);
+
+		/* Wait for one of the FIFOs to become empty. */
+		if (spi_tx > 1) {
+			max3421e_update_hrsl_hirq(dev);
+			while (!(priv->hirq & MAX3421E_SNDBAV)) {
+				max3421e_update_hrsl_hirq(dev);
 			}
-			ret = max3421e_write_byte(dev, MAX3421E_REG_SNDBC, len);
+		}
+
+		LOG_DBG("iso out %p %u/%u", buf, len, buf->len);
+
+		if (len != 0) {
+			ret = max3421e_write(dev, MAX3421E_REG_SNDFIFO, buf->data, len);
 			if (ret != 0) {
 				return ret;
 			}
+			net_buf_pull(buf, len);
+		}
+		ret = max3421e_write_byte(dev, MAX3421E_REG_SNDBC, len);
+		if (ret != 0) {
+			return ret;
+		}
 
-			if (spi_tx_count <= 3 ? (spi_tx == spi_tx_count - 1) : (spi_tx == 1)) {
-				ret = max3421e_hxfr_start(dev, MAX3421E_HXFR_ISOOUT(ep_idx));
-				if (ret != 0) {
-					return ret;
-				}
-			}
-			/*
-			 * There is a reason to check if the FIFO is ready to be loaded only if both
-			 * of them were filled and this is not the last SPI transfer.
-			 */
-			if (spi_tx >= 1 && spi_tx < spi_tx_count - 1) {
-				max3421e_update_hrsl_hirq(dev);
-				while (!(priv->hirq & MAX3421E_SNDBAV)) {
-					max3421e_update_hrsl_hirq(dev);
-				}
+		/*
+		 * The chip has two FIFOs, we initiate the transfer if they were filled or if this
+		 * is our last SPI transaction.
+		 */
+		if (spi_tx == MIN(1, spi_tx_count - 1)) {
+			ret = max3421e_hxfr_start(dev, MAX3421E_HXFR_ISOOUT(ep_idx));
+			if (ret != 0) {
+				return ret;
 			}
 		}
 	}
@@ -469,7 +479,11 @@ static int max3421e_xfer_iso(const struct device *dev,
 		return -ENODATA;
 	}
 
-	return max3421e_xfer_iso_data(dev, buf, xfer->ep);
+	if (USB_EP_DIR_IS_OUT(xfer->ep)) {
+		return max3421e_tx_iso_data(dev, buf, xfer->ep);
+	} else {
+		return max3421e_rx_iso_data(dev, buf, xfer->ep);
+	}
 }
 
 static int max3421e_xfer_interrupt(const struct device *dev,
@@ -599,8 +613,37 @@ static int max3421e_hrslt_success(const struct device *dev)
 		}
 		break;
 	case MAX3421E_HXFR_TYPE_ISOIN:
-		LOG_ERR("ISO IN is not implemented");
-		k_panic();
+		/*
+		 * We expect transfers to be only up to 128 bytes of data (2 FIFOs). Larger
+		 * transfers are not implemented and would cause an overrun. They would need a
+		 * handler for RCVDAVIRQ to load data block by block. This function will be called
+		 * after the last block of data was successfully loaded onto the UHC.
+		 */
+		bool repeat = false;
+
+		do {
+			err = max3421e_read(dev, MAX3421E_REG_RCVBC, &bc, sizeof(bc));
+			if (err || bc == 0) {
+				goto iso_in_failure;
+			}
+
+			if (bc > net_buf_tailroom(buf)) {
+				LOG_WRN("The buffer is %u bytes short", bc - net_buf_tailroom(buf));
+			}
+
+			len = MIN(net_buf_tailroom(buf), bc);
+			err = max3421e_read(dev, MAX3421E_REG_RCVFIFO, net_buf_add(buf, len), len);
+
+			if (err) {
+				goto iso_in_failure;
+			}
+			xfer->recived_data_len += len;
+
+			repeat = !repeat && bc == MAX3421E_MAX_EP_SIZE;
+		} while (repeat);
+
+		finished = true;
+iso_in_failure:
 		break;
 	case MAX3421E_HXFR_TYPE_BULKOUT:
 		if (buf->len == 0) {
@@ -920,10 +963,19 @@ static void uhc_max3421e_thread(void *p1, void *p2, void *p3)
 			if (unlikely(err)) {
 				uhc_submit_event(dev, UHC_EVT_ERROR, err);
 			}
+
+			const uint64_t us_since_last_sof =
+				k_cyc_to_us_ceil64(k_cycle_get_64() - priv->last_sof_time);
+
+			schedule = !HRSLT_IS_BUSY(priv->hrsl) && priv->skip_frames <= 0 &&
+				   us_since_last_sof <
+					   (100 - CONFIG_MAX3421E_XFER_DELAY_THRESHOLD) * 10;
 		}
 
 		/* Frame Generator Interrupt */
 		if (priv->hirq & MAX3421E_FRAME) {
+			priv->last_sof_time = k_cycle_get_64();
+
 			/*
 			 * 1 tick = 125 microseconds, we get a FRAMEIRQ every milisecond,
 			 * thus we increment by 1 milisecond / 125 microseconds = 8 ticks
@@ -1106,8 +1158,7 @@ static int max3421e_mode_setup(const struct device *dev)
 	 * MODE register defaults:
 	 *   host mode, connect internal D+ and D- pulldown resistors to ground
 	 */
-	const uint8_t mode = MAX3421E_DPPULLDN | MAX3421E_DMPULLDN |
-			     MAX3421E_DELAYISO | MAX3421E_HOST;
+	const uint8_t mode = MAX3421E_DPPULLDN | MAX3421E_DMPULLDN | MAX3421E_HOST;
 	struct max3421e_data *priv = uhc_get_private(dev);
 	uint8_t tmp;
 	int ret;

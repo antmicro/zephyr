@@ -31,4 +31,12 @@ config MAX3421E_MAX_TIMEOUT_RETRIES
 	help
 	  Specify the number of retries when the device returns TIMEOUT when trying to communicate.
 
+config MAX3421E_XFER_DELAY_THRESHOLD
+	int "Remaining frame time percentage below which the transfer will be delayed"
+	default 30
+	range 0 100
+	help
+	  Maximum percentage of the remaining frame time at which the current transfer will be
+	  delayed to the next USB frame.
+
 endif #UHC_MAX3421E
