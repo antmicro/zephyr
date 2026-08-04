@@ -2167,12 +2167,14 @@ static void calculate_out_timing(struct uac2_host_data *host_data)
 
 	memset(t, 0, sizeof(*t));
 
-	host_data->out_stream_iface.ep_interval =
-		host_data->out_stream_iface.ep->bInterval;
-
 	speed = host_data->udev->speed;
+
+	host_data->out_stream_iface.ep_interval = 
+		(1U << (host_data->out_stream_iface.ep->bInterval - 1)) *
+		(speed == USB_SPEED_SPEED_HS ? 1U : 8U);
+
 	transfers_per_sec = calculate_transfers_per_second(
-		host_data->out_stream_iface.ep_interval, speed);
+		host_data->out_stream_iface.ep->bInterval, speed);
 
 	if (speed == USB_SPEED_SPEED_HS) {
 		optimized_tps = try_optimize_hs_interval(host_data,
