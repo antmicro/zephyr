@@ -66,10 +66,25 @@ void uhc_xfer_add_periodic(const struct device *dev, struct uhc_transfer *const 
 {
 	struct uhc_data *data = dev->data;
 	sys_dlist_t *periodic_list = &data->periodic_xfers;
-	struct uhc_transfer *curr;
 
-	SYS_DLIST_FOR_EACH_CONTAINER(periodic_list, curr, node) {
-		if (xfer_seq_cmp(xfer->start_frame, curr->start_frame) < 0) {
+	for (struct _dnode *curr_node = periodic_list->head;
+	     curr_node != NULL;
+	     curr_node = sys_dlist_peek_next(periodic_list, curr_node)) {
+		struct uhc_transfer *curr = SYS_DLIST_CONTAINER(curr_node, curr, node);
+
+		/*
+		 * Universal Serial Bus Specification Revision 2.0, 5.6.4:
+		 * "A host must not issue more than 1 transaction in a (micro)frame for an
+		 * isochronous endpoint unless the endpoint is high-speed, high-bandwidth."
+		 */
+		if (xfer->type == USB_EP_TYPE_ISO && curr->type == USB_EP_TYPE_ISO &&
+		    xfer->start_frame == curr->start_frame && xfer->ep == curr->ep) {
+			xfer->start_frame += xfer->interval;
+			curr_node = periodic_list->head;
+			continue;
+		}
+
+		if (xfer_seq_cmp(xfer->start_frame, curr->start_frame) <= 0) {
 			continue;
 		}
 		sys_dlist_insert(&curr->node, &xfer->node);
