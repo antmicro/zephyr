@@ -1266,7 +1266,32 @@ static void spi_stm32_complete(const struct device *dev, int status)
 	}
 #endif /* compat st_stm32_spi_fifo*/
 
+#ifdef CONFIG_SPI_SLAVE
+	bool peripheral_hd_tx = spi_context_is_peripheral(&data->ctx) &&
+				(data->ctx.config->operation & SPI_HALF_DUPLEX) &&
+				(ll_get_transfer_direction(spi) == STM32_SPI_HALF_DUPLEX_TX);
+#else
+	bool peripheral_hd_tx = false;
+#endif
+	/*
+	 * Keep SPE enabled for SPI_HOLD_ON_CS or Slave Half-Duplex TX.
+	 * Application must call spi_release() to disable SPE.
+	 */
+	const bool keep_spi_enabled =
+		peripheral_hd_tx || (data->ctx.config->operation & SPI_HOLD_ON_CS);
+
 	if (LL_SPI_GetMode(spi) == LL_SPI_MODE_MASTER) {
+		/*
+		 * The SPI may remain busy forever if we got an error condition. Disable SPI to
+		 * avoid being stuck.
+		 */
+		if (unlikely(status != 0)) {
+			ll_disable_spi(spi);
+			if (keep_spi_enabled) {
+				LOG_WRN("Disabled SPI because of an error.");
+			}
+		}
+
 		while (ll_spi_is_busy(spi) && LL_SPI_IsEnabled(spi)) {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
 			uint32_t width = SPI_WORD_SIZE_GET(data->ctx.config->operation);
@@ -1299,19 +1324,7 @@ static void spi_stm32_complete(const struct device *dev, int status)
 	LL_SPI_SetTransferSize(spi, 0);
 #endif /* DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi) */
 
-#ifdef CONFIG_SPI_PERIPHERAL
-	bool peripheral_hd_tx = spi_context_is_peripheral(&data->ctx) &&
-				(data->ctx.config->operation & SPI_HALF_DUPLEX) &&
-				(ll_get_transfer_direction(spi) == STM32_SPI_HALF_DUPLEX_TX);
-#else
-	bool peripheral_hd_tx = false;
-#endif
-
-	/*
-	 * Keep SPE enabled for SPI_HOLD_ON_CS or Peripheral Half-Duplex TX.
-	 * Application must call spi_release() to disable SPE.
-	 */
-	if (!peripheral_hd_tx && !(data->ctx.config->operation & SPI_HOLD_ON_CS)) {
+	if (!keep_spi_enabled) {
 		ll_disable_spi(spi);
 #if defined(CONFIG_SPI_STM32_INTERRUPT) && defined(CONFIG_SOC_SERIES_STM32H7X)
 	} else {
