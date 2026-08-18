@@ -668,10 +668,9 @@ static int spi_stm32_get_err(SPI_TypeDef *spi)
 }
 
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
-static void spi_stm32_send_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data)
+static void spi_stm32_send_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data, uint8_t fifo_space)
 {
 	uint8_t nb_sent;
-	uint8_t fifo_space = data->fifo_threshold;
 
 	do {
 		nb_sent = spi_stm32_send_next_frame(spi, data, fifo_space);
@@ -680,10 +679,9 @@ static void spi_stm32_send_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data)
 	} while (fifo_space > 0U && data->tx_len > 0U);
 }
 
-static void spi_stm32_read_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data)
+static void spi_stm32_read_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data, uint8_t fifo_space)
 {
 	uint8_t nb_read;
-	uint8_t fifo_space = data->fifo_threshold;
 
 	do {
 		nb_read = spi_stm32_read_next_frame(spi, data, fifo_space);
@@ -692,33 +690,49 @@ static void spi_stm32_read_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data)
 	} while (fifo_space > 0U && data->rx_len > 0U);
 }
 
-static int spi_stm32_shift_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data)
+static int spi_stm32_shift_fifo(SPI_TypeDef *spi, const struct device* dev)
 {
+	struct spi_stm32_data *data = dev->data;
+#ifdef CONFIG_SPI_STM32_CONTINUOUS_FIFO
+	const struct spi_stm32_config *cfg = dev->config;
+#endif /* CONFIG_SPI_STM32_CONTINUOUS_FIFO */
 	uint32_t transfer_dir = ll_get_transfer_direction(spi);
 
-	if (transfer_dir == STM32_SPI_FULL_DUPLEX && LL_SPI_IsActiveFlag_DXP(spi) &&
-	    data->tx_len != 0U && data->rx_len != 0U) {
+	/* Checking the register bits in this order to avoid a desynchronization between TX and RX
+	 * which may happen if DXP switches from 0 to 1 between DXP read and RXP/RXNE or TXP/TXE
+	 * read.
+	 */
+	const bool tx_ready = ll_tx_is_not_full(spi);
+	const bool rx_ready = ll_rx_is_not_empty(spi);
+	const bool txrx_ready = LL_SPI_IsActiveFlag_DXP(spi);
+
+	if (transfer_dir == STM32_SPI_FULL_DUPLEX && txrx_ready && data->tx_len != 0U &&
+	    data->rx_len != 0U) {
 		/* Complete data packet is available and complete data packet can be sent.
-		 * Fill the TxFIFO until threshold is reached or all data for the transfer are sent.
 		 * Read the RxFIFO until threshold is reached or all data for the transfer are read.
+		 * Fill the TxFIFO until threshold is reached or all data for the transfer are sent.
 		 */
-		spi_stm32_send_fifo(spi, data);
-		spi_stm32_read_fifo(spi, data);
-	} else if (transfer_dir != STM32_SPI_HALF_DUPLEX_TX && ll_rx_is_not_empty(spi) &&
-		   data->rx_len != 0U) {
+		spi_stm32_read_fifo(spi, data, data->fifo_threshold);
+		spi_stm32_send_fifo(spi, data, data->fifo_threshold);
+	} else if (transfer_dir != STM32_SPI_HALF_DUPLEX_TX && rx_ready && data->rx_len != 0U) {
 		/* Complete data packet is available.
 		 * Read the RxFIFO until threshold is reached or all data for the transfer are read.
 		 */
-		spi_stm32_read_fifo(spi, data);
-	} else if (transfer_dir != STM32_SPI_HALF_DUPLEX_RX && ll_tx_is_not_full(spi) &&
-		   data->tx_len != 0U &&
+		spi_stm32_read_fifo(spi, data, data->fifo_threshold);
+	} else if (transfer_dir != STM32_SPI_HALF_DUPLEX_RX && tx_ready && data->tx_len != 0U &&
 		   (data->tx_len == data->rx_len || transfer_dir == STM32_SPI_HALF_DUPLEX_TX)) {
-		/* In full-duplex, first complete data packet can be sent (Tx len == Rx len),
+		/* In full-duplex, first complete data packet(s) can be sent (Tx len == Rx len),
 		 * after that, use DXP.
 		 * In half-duplex, send data if FIFO space is available.
-		 * Fill the TxFIFO until threshold is reached or all data for the transfer are sent.
 		 */
-		spi_stm32_send_fifo(spi, data);
+#ifdef CONFIG_SPI_STM32_CONTINUOUS_FIFO
+		/* Fill the TxFIFO until the FIFO is full or all data for the transfer are sent. */
+		spi_stm32_send_fifo(spi, data, cfg->fifo_size);
+#else
+		/* Fill the TxFIFO until threshold is reached or all data for the transfer are sent.
+		 */
+		spi_stm32_send_fifo(spi, data, data->fifo_threshold);
+#endif /* CONFIG_SPI_STM32_CONTINUOUS_FIFO */
 #ifdef CONFIG_SPI_STM32_INTERRUPT
 		if (transfer_dir == STM32_SPI_FULL_DUPLEX) {
 			/* After first transmit, disable TXP. The goal is to use DXP from then on.
@@ -742,11 +756,12 @@ static int spi_stm32_shift_fifo(SPI_TypeDef *spi, struct spi_stm32_data *data)
 #endif /* DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi) */
 
 /* Shift a SPI frame as controller. */
-static int spi_stm32_shift_m(SPI_TypeDef *spi, struct spi_stm32_data *data)
+static int spi_stm32_shift_m(SPI_TypeDef *spi, const struct device *dev)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi)
-	return spi_stm32_shift_fifo(spi, data);
+	return spi_stm32_shift_fifo(spi, dev);
 #else /* DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi) */
+	const struct spi_stm32_data *data = dev->data;
 	uint32_t dir = ll_get_transfer_direction(spi);
 
 #ifdef CONFIG_SPI_STM32_INTERRUPT
@@ -803,11 +818,12 @@ static int spi_stm32_shift_m(SPI_TypeDef *spi, struct spi_stm32_data *data)
 }
 
 /* Shift a SPI frame as peripheral. */
-static void spi_stm32_shift_s(SPI_TypeDef *spi, struct spi_stm32_data *data)
+static void spi_stm32_shift_s(SPI_TypeDef *spi, const struct device *dev)
 {
 #if DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi) && !defined(CONFIG_SPI_RTIO)
-	spi_stm32_shift_fifo(spi, data);
-#else /* DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi) */
+	spi_stm32_shift_fifo(spi, dev);
+#else /* DT_HAS_COMPAT_STATUS_OKAY(st_stm32h7_spi) && !CONFIG_SPI_RTIO */
+	struct spi_stm32_data *data = dev->data;
 	uint32_t dir = ll_get_transfer_direction(spi);
 
 	if (dir != STM32_SPI_HALF_DUPLEX_RX && ll_tx_is_not_full(spi) && data->tx_len != 0U) {
@@ -826,18 +842,19 @@ static void spi_stm32_shift_s(SPI_TypeDef *spi, struct spi_stm32_data *data)
  * Without a FIFO, we can only shift out one frame's worth of SPI
  * data, and read the response back.
  */
-static int spi_stm32_shift_frames(SPI_TypeDef *spi, struct spi_stm32_data *data)
+static int spi_stm32_shift_frames(SPI_TypeDef *spi, const struct device *dev)
 {
+	const struct spi_stm32_data *data = dev->data;
 	spi_operation_t operation = data->ctx.config->operation;
 	int ret;
 
 	if (SPI_OP_MODE_GET(operation) == SPI_OP_MODE_CONTROLLER) {
-		ret = spi_stm32_shift_m(spi, data);
+		ret = spi_stm32_shift_m(spi, dev);
 		if (ret != 0) {
 			return ret;
 		}
 	} else {
-		spi_stm32_shift_s(spi, data);
+		spi_stm32_shift_s(spi, dev);
 	}
 
 	return spi_stm32_get_err(spi);
@@ -1351,7 +1368,7 @@ static void spi_stm32_isr(const struct device *dev)
 	}
 
 	if (spi_stm32_transfer_ongoing(data)) {
-		err = spi_stm32_shift_frames(spi, data);
+		err = spi_stm32_shift_frames(spi, dev);
 		if (err) {
 			spi_stm32_complete(dev, err);
 			return;
@@ -2123,8 +2140,11 @@ static int transceive(const struct device *dev,
 	uint32_t dir = ll_get_transfer_direction(spi);
 	uint32_t mode = LL_SPI_GetMode(spi);
 
+#if defined(CONFIG_SPI_STM32_CONTINUOUS_FIFO)
+	const unsigned int key = irq_lock();
+#endif /* CONFIG_SPI_STM32_CONTINUOUS_FIFO */
 	while (ret == 0 && spi_stm32_transfer_ongoing(data)) {
-		ret = spi_stm32_shift_frames(spi, data);
+		ret = spi_stm32_shift_frames(spi, dev);
 
 		if (ret == 0 &&
 		    ((dir == STM32_SPI_HALF_DUPLEX_TX && mode == LL_SPI_MODE_MASTER
@@ -2135,6 +2155,9 @@ static int transceive(const struct device *dev,
 			dir = ll_get_transfer_direction(spi);
 		}
 	}
+#if defined(CONFIG_SPI_STM32_CONTINUOUS_FIFO)
+	irq_unlock(key);
+#endif /* CONFIG_SPI_STM32_CONTINUOUS_FIFO */
 
 	spi_stm32_complete(dev, ret);
 

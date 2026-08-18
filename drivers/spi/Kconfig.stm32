@@ -30,6 +30,13 @@ config SPI_STM32_DMA
 	  This can be used with the SPI_RTIO config to have SPI
 	  transactions using DMA + RTIO
 
+config SPI_STM32_CONTINUOUS_FIFO
+	bool "STM32 MCU SPI Continuous FIFO Support"
+	help
+	  Enable loading SPI FIFOs concurrently while the transfer is
+	  ongoing. Significantly increases transfer speed (if not using
+	  DMA).
+
 config SPI_STM32_ERRATA_BUSY
 	bool
 	default y
