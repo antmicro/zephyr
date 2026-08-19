@@ -191,6 +191,20 @@ static ALWAYS_INLINE int max3421e_hien_disable(const struct device *dev,
 	return max3421e_write_byte(dev, MAX3421E_REG_HIEN, priv->hien);
 }
 
+static int max3421e_set_hien(const struct device *dev, uint8_t hien)
+{
+	struct max3421e_data *priv = uhc_get_private(dev);
+	int ret;
+
+	ret = max3421e_write_byte(dev, MAX3421E_REG_HIEN, hien);
+	if (unlikely(ret)) {
+		return ret;
+	}
+
+	priv->hien = hien;
+	return 0;
+}
+
 /* Set peripheral (device) address to be used in next transfer */
 static ALWAYS_INLINE int max3421e_peraddr(const struct device *dev,
 					  const uint8_t addr)
@@ -347,7 +361,20 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 {
 	struct max3421e_data *priv = uhc_get_private(dev);
 	const uint8_t ep_idx = USB_EP_GET_IDX(ep);
+	const uint8_t prev_hien = priv->hien;
 	int ret;
+
+	/*
+	 * After loading both FIFOs our time to react to the SNDBAV interrupt and load the next FIFO
+	 * is very limited (42.6 us to be precise, that is 64 bytes on USB FullSpeed). So instead of
+	 * waiting for an interrupt and reading HIRQ to check if this interrupt is SNDBAV, we will
+	 * disable all the interrupts except SNDBAV and wait for any interrupt in this function.
+	 */
+	ret = max3421e_set_hien(dev, MAX3421E_SNDBAV);
+	if (unlikely(ret)) {
+		return ret;
+	}
+	k_sem_reset(&priv->irq_sem);
 
 	/*
 	 * MAX3421E detects the end of the ISO transfer by the amount of data we've loaded in its
@@ -362,10 +389,7 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 
 		/* Wait for one of the FIFOs to become empty. */
 		if (spi_tx > 1) {
-			max3421e_update_hrsl_hirq(dev);
-			while (!(priv->hirq & MAX3421E_SNDBAV)) {
-				max3421e_update_hrsl_hirq(dev);
-			}
+			k_sem_take(&priv->irq_sem, K_FOREVER);
 		}
 
 		LOG_DBG("iso out %p %u/%u", buf, len, buf->len);
@@ -383,6 +407,13 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 		}
 
 		/*
+		 * Reset the semaphore so we can wait for a new SNDBAV event on the next transfer.
+		 */
+		if (spi_tx == 1) {
+			k_sem_reset(&priv->irq_sem);
+		}
+
+		/*
 		 * The chip has two FIFOs, we initiate the transfer if they were filled or if this
 		 * is our last SPI transaction.
 		 */
@@ -393,6 +424,9 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 			}
 		}
 	}
+
+	k_sem_reset(&priv->irq_sem);
+	ret = max3421e_set_hien(dev, prev_hien);
 
 	return ret;
 }
@@ -1189,7 +1223,7 @@ static int max3421e_hien_setup(const struct device *dev)
 	/* Host interrupts enabled by default */
 	const uint8_t hien = MAX3421E_HXFRDN | MAX3421E_FRAME |
 			     MAX3421E_CONDET | MAX3421E_RWU |
-			     MAX3421E_BUSEVENT | MAX3421E_SNDBAV;
+			     MAX3421E_BUSEVENT;
 	struct max3421e_data *priv = uhc_get_private(dev);
 	uint8_t tmp;
 	int ret;
@@ -1217,7 +1251,11 @@ static int max3421e_hien_setup(const struct device *dev)
 
 static int max3421e_enable_int_output(const struct device *dev)
 {
-	const uint8_t cpuctl = MAX3421E_IE;
+	/*
+	 * There is no reason not to shorten the interrupt impulse width to 1.3 us with PULSEWID0
+	 * and PULSEWID1. This can potentially decrease the interrupt latency.
+	 */
+	const uint8_t cpuctl = MAX3421E_IE | MAX3421E_PULSEWID0 | MAX3421E_PULSEWID1;
 	uint8_t tmp;
 	int ret;
 
