@@ -21,6 +21,8 @@
 #include "usbh_class.h"
 #include "usbh_desc.h"
 #include "usbh_device.h"
+#include "uac2.h"
+#include "uac1.h"
 
 LOG_MODULE_REGISTER(usbh_uac2, CONFIG_USBH_UAC2_LOG_LEVEL);
 
@@ -42,17 +44,40 @@ struct uac2_device_descriptors {
 	const struct uac2_format_type_common_descriptor *format_type;
 };
 
+struct uac1_device_descriptors {
+	const struct uac1_ac_header_descriptor *ac_header;
+	const struct uac1_input_terminal_descriptor *input_terminal;
+	const struct uac1_output_terminal_descriptor *output_terminal;
+	const struct uac1_mixer_unit_descriptor *mixer_unit;
+	const struct uac1_selector_unit_descriptor *selector_unit;
+	const struct uac1_feature_unit_descriptor *feature_unit;
+	const struct uac1_processing_unit_descriptor *processing_unit;
+	const struct uac1_extension_unit_descriptor *extension_unit;
+	const struct uac1_as_general_descriptor *as_header;
+	const struct uac1_format_type_common_descriptor *format_type;
+};
+
+struct uac_device_descriptors {
+	union {
+		struct uac1_device_descriptors uac1;
+		struct uac2_device_descriptors uac2;
+	};
+};
+
 /* Audio stream interface information */
-struct uac2_stream_iface_info {
+struct uac_stream_iface_info {
 	const struct usb_if_descriptor *iface;
 	const struct usb_ep_descriptor *ep;
-	const struct uac2_cs_as_iso_endpoint_descriptor *cs_ep;
+	union {
+		const struct uac1_cs_as_iso_endpoint_descriptor *uac1_cs_ep;
+		const struct uac2_cs_as_iso_endpoint_descriptor *uac2_cs_ep;
+	};
 	uint16_t ep_mps;
 	uint8_t ep_interval;
 };
 
 /* Audio format information */
-struct uac2_format_info {
+struct uac_format_info {
 	uint32_t sample_rate;
 	uint8_t channels;
 	uint8_t bit_resolution;
@@ -83,8 +108,15 @@ struct uac2_frequency_info {
 	bool is_valid;
 };
 
+struct uac_frequency_info {
+	uint32_t min;
+	uint32_t max;
+	uint32_t cur;
+	bool is_valid;
+};
+
 /* UAC2 host data structure */
-struct uac2_host_data {
+struct uac_host_data {
 	struct usb_device *udev;
 	struct k_mutex lock;
 
@@ -101,40 +133,47 @@ struct uac2_host_data {
 	void *out_callback_param;
 
 	const struct usb_if_descriptor *current_ctrl_iface;
-	struct uac2_stream_iface_info in_stream_iface;
-	struct uac2_stream_iface_info out_stream_iface;
-	struct uac2_device_descriptors in_descriptors;
-	struct uac2_device_descriptors out_descriptors;
+	struct uac_stream_iface_info in_stream_iface;
+	struct uac_stream_iface_info out_stream_iface;
+	struct uac_device_descriptors in_descriptors;
+	struct uac_device_descriptors out_descriptors;
 
-	struct uac2_format_info current_in_format;
-	struct uac2_format_info current_out_format;
+	struct uac_format_info current_in_format;
+	struct uac_format_info current_out_format;
 
 	/* Volume information (Layout 2) */
 	struct uac2_volume_info in_volume_info;
 	struct uac2_volume_info out_volume_info;
 
 	/* Frequency information (Layout 3) */
-	struct uac2_frequency_info in_frequency_info;
-	struct uac2_frequency_info out_frequency_info;
+	struct uac_frequency_info in_frequency_info;
+	struct uac_frequency_info out_frequency_info;
 
 	struct uac2_transfer_timing out_timing;
 };
 
+/* true if UAC2, false if UAC1 */
+static inline bool is_uac2(const struct uac_host_data *host_data)
+{
+	return host_data->current_ctrl_iface->bInterfaceProtocol == 0x20;
+}
+
+/* TODO: verify everything. */
 /* Clock Source controls */
 static const struct uac2_ctrl_mapping ctrl_map_clock_source[] = {
 	{
 		.cid = AUDIO_CID_SAMPLE_RATE,
 		.ctrl_selector = CS_SAM_FREQ_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_CLOCK_SOURCE,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_CLOCK_SOURCE,
 	},
 	{
 		.cid = AUDIO_CID_CLOCK_VALID,
 		.ctrl_selector = CS_CLOCK_VALID_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_CLOCK_SOURCE,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_CLOCK_SOURCE,
 	},
 };
 
@@ -144,8 +183,8 @@ static const struct uac2_ctrl_mapping ctrl_map_clock_selector[] = {
 		.cid = AUDIO_CID_CLOCK_SELECTOR,
 		.ctrl_selector = CX_CLOCK_SELECTOR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_CLOCK_SELECTOR,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_CLOCK_SELECTOR,
 	},
 };
 
@@ -155,15 +194,15 @@ static const struct uac2_ctrl_mapping ctrl_map_clock_multiplier[] = {
 		.cid = AUDIO_CID_CLOCK_MULTIPLIER_NUMERATOR,
 		.ctrl_selector = CM_NUMERATOR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_CLOCK_MULTIPLIER,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_CLOCK_MULTIPLIER,
 	},
 	{
 		.cid = AUDIO_CID_CLOCK_MULTIPLIER_DENOMINATOR,
 		.ctrl_selector = CM_DENOMINATOR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_CLOCK_MULTIPLIER,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_CLOCK_MULTIPLIER,
 	},
 };
 
@@ -173,57 +212,65 @@ static const struct uac2_ctrl_mapping ctrl_map_terminal[] = {
 		.cid = AUDIO_CID_COPY_PROTECT,
 		.ctrl_selector = TE_COPY_PROTECT_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = TERMINAL_TYPE_ENCODE(AC_DESCRIPTOR_INPUT_TERMINAL,
-						     AC_DESCRIPTOR_OUTPUT_TERMINAL),
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = TERMINAL_TYPE_ENCODE(UAC1_AC_DESCRIPTOR_INPUT_TERMINAL,
+						     UAC1_AC_DESCRIPTOR_OUTPUT_TERMINAL),
+	},
+	{
+		.cid = AUDIO_CID_COPY_PROTECT,
+		.ctrl_selector = TE_COPY_PROTECT_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = TERMINAL_TYPE_ENCODE(UAC2_AC_DESCRIPTOR_INPUT_TERMINAL,
+						     UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL),
 	},
 	{
 		.cid = AUDIO_CID_CONNECTOR,
 		.ctrl_selector = TE_CONNECTOR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = TERMINAL_TYPE_ENCODE(AC_DESCRIPTOR_INPUT_TERMINAL,
-						     AC_DESCRIPTOR_OUTPUT_TERMINAL),
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = TERMINAL_TYPE_ENCODE(UAC2_AC_DESCRIPTOR_INPUT_TERMINAL,
+						     UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL),
 	},
 	{
 		.cid = AUDIO_CID_OVERFLOW,
 		.ctrl_selector = TE_OVERFLOW_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = TERMINAL_TYPE_ENCODE(AC_DESCRIPTOR_INPUT_TERMINAL,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = TERMINAL_TYPE_ENCODE(UAC2_AC_DESCRIPTOR_INPUT_TERMINAL,
 						     TERMINAL_NA),
 	},
 	{
 		.cid = AUDIO_CID_UNDERFLOW,
 		.ctrl_selector = TE_UNDERFLOW_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 		.unit_subtype = TERMINAL_TYPE_ENCODE(TERMINAL_NA,
-						     AC_DESCRIPTOR_OUTPUT_TERMINAL),
+						     UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL),
 	},
 	{
 		.cid = AUDIO_CID_CLUSTER,
 		.ctrl_selector = TE_CLUSTER_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = TERMINAL_TYPE_ENCODE(AC_DESCRIPTOR_INPUT_TERMINAL,
-						     AC_DESCRIPTOR_INPUT_TERMINAL),
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = TERMINAL_TYPE_ENCODE(UAC2_AC_DESCRIPTOR_INPUT_TERMINAL,
+						     UAC2_AC_DESCRIPTOR_INPUT_TERMINAL),
 	},
 	{
 		.cid = AUDIO_CID_LATENCY,
 		.ctrl_selector = TE_LATENCY_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = TERMINAL_TYPE_ENCODE(AC_DESCRIPTOR_OUTPUT_TERMINAL,
-						     AC_DESCRIPTOR_INPUT_TERMINAL),
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = TERMINAL_TYPE_ENCODE(UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL,
+						     UAC2_AC_DESCRIPTOR_INPUT_TERMINAL),
 	},
 	{
 		.cid = AUDIO_CID_OVERLOAD,
 		.ctrl_selector = TE_OVERLOAD_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = TERMINAL_TYPE_ENCODE(AC_DESCRIPTOR_INPUT_TERMINAL,
-						     AC_DESCRIPTOR_OUTPUT_TERMINAL),
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = TERMINAL_TYPE_ENCODE(UAC2_AC_DESCRIPTOR_INPUT_TERMINAL,
+						     UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL),
 	},
 };
 
@@ -233,36 +280,43 @@ static const struct uac2_ctrl_mapping ctrl_map_mixer[] = {
 		.cid = AUDIO_CID_MIXER,
 		.ctrl_selector = MU_MIXER_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = true,
-		.unit_subtype = AC_DESCRIPTOR_MIXER_UNIT,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_MIXER_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_MIXER,
+		.ctrl_selector = MU_MIXER_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_MIXER_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_MIXER_CLUSTER,
 		.ctrl_selector = MU_CLUSTER_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_MIXER_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_MIXER_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_MIXER_UNDERFLOW,
 		.ctrl_selector = MU_UNDERFLOW_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_MIXER_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_MIXER_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_MIXER_OVERFLOW,
 		.ctrl_selector = MU_OVERFLOW_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_MIXER_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_MIXER_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_MIXER_LATENCY,
 		.ctrl_selector = MU_LATENCY_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_MIXER_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_MIXER_UNIT,
 	},
 };
 
@@ -272,15 +326,22 @@ static const struct uac2_ctrl_mapping ctrl_map_selector[] = {
 		.cid = AUDIO_CID_SELECTOR,
 		.ctrl_selector = SU_SELECTOR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_SELECTOR_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_SELECTOR_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_SELECTOR,
+		.ctrl_selector = SU_SELECTOR_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_SELECTOR_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_SELECTOR_LATENCY,
 		.ctrl_selector = SU_LATENCY_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_SELECTOR_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_SELECTOR_UNIT,
 	},
 };
 
@@ -290,92 +351,162 @@ static const struct uac2_ctrl_mapping ctrl_map_feature[] = {
 		.cid = AUDIO_CID_MUTE,
 		.ctrl_selector = FU_MUTE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_MUTE,
+		.ctrl_selector = FU_MUTE_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_VOLUME,
 		.ctrl_selector = FU_VOLUME_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = true,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_VOLUME,
+		.ctrl_selector = FU_VOLUME_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_BASS,
 		.ctrl_selector = FU_BASS_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = true,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_BASS,
+		.ctrl_selector = FU_BASS_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_MID,
 		.ctrl_selector = FU_MID_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = true,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_MID,
+		.ctrl_selector = FU_MID_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_TREBLE,
 		.ctrl_selector = FU_TREBLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = true,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_TREBLE,
+		.ctrl_selector = FU_TREBLE_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_GRAPHIC_EQUALIZER,
 		.ctrl_selector = FU_GRAPHIC_EQUALIZER_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_GRAPHIC_EQUALIZER,
+		.ctrl_selector = FU_GRAPHIC_EQUALIZER_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_AUTO_GAIN,
 		.ctrl_selector = FU_AUTOMATIC_GAIN_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_AUTO_GAIN,
+		.ctrl_selector = FU_AUTOMATIC_GAIN_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_DELAY,
 		.ctrl_selector = FU_DELAY_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_DELAY,
+		.ctrl_selector = FU_DELAY_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_BASS_BOOST,
 		.ctrl_selector = FU_BASS_BOOST_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_BASS_BOOST,
+		.ctrl_selector = FU_BASS_BOOST_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_LOUDNESS,
 		.ctrl_selector = FU_LOUDNESS_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_FEATURE_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_LOUDNESS,
+		.ctrl_selector = FU_LOUDNESS_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_INPUT_GAIN,
 		.ctrl_selector = FU_INPUT_GAIN_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_INPUT_GAIN_PAD,
 		.ctrl_selector = FU_INPUT_GAIN_PAD_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_PHASE_INVERTER,
 		.ctrl_selector = FU_PHASE_INVERTER_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_FEATURE_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_FEATURE_UNIT,
 	},
 };
 
@@ -386,29 +517,29 @@ static const struct uac2_ctrl_mapping ctrl_map_effect_pe[] = {
 		.cid = AUDIO_CID_PE_ENABLE,
 		.ctrl_selector = PE_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_PE_CENTERFREQ,
 		.ctrl_selector = PE_CENTERFREQ_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_PE_QFACTOR,
 		.ctrl_selector = PE_QFACTOR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_PE_GAIN,
 		.ctrl_selector = PE_GAIN_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = true,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 };
 
@@ -418,57 +549,57 @@ static const struct uac2_ctrl_mapping ctrl_map_effect_rv[] = {
 		.cid = AUDIO_CID_REVERB_ENABLE,
 		.ctrl_selector = RV_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_REVERB_TYPE,
 		.ctrl_selector = RV_TYPE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_REVERB_LEVEL,
 		.ctrl_selector = RV_LEVEL_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_REVERB_TIME,
 		.ctrl_selector = RV_TIME_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_REVERB_FEEDBACK,
 		.ctrl_selector = RV_FEEDBACK_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_REVERB_PREDELAY,
 		.ctrl_selector = RV_PREDELAY_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_REVERB_DENSITY,
 		.ctrl_selector = RV_DENSITY_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_REVERB_HIFREQ_ROLLOFF,
 		.ctrl_selector = RV_HIFREQ_ROLLOFF_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 };
 
@@ -478,43 +609,43 @@ static const struct uac2_ctrl_mapping ctrl_map_effect_md[] = {
 		.cid = AUDIO_CID_CHORUS_ENABLE,
 		.ctrl_selector = MD_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_CHORUS_BALANCE,
 		.ctrl_selector = MD_BALANCE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_CHORUS_RATE,
 		.ctrl_selector = MD_RATE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_CHORUS_DEPTH,
 		.ctrl_selector = MD_DEPTH_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_CHORUS_TIME,
 		.ctrl_selector = MD_TIME_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_CHORUS_FEEDBACK,
 		.ctrl_selector = MD_FEEDBACK_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 };
 
@@ -524,43 +655,43 @@ static const struct uac2_ctrl_mapping ctrl_map_effect_dr[] = {
 		.cid = AUDIO_CID_COMPRESSOR_ENABLE,
 		.ctrl_selector = DR_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_COMPRESSOR_RATIO,
 		.ctrl_selector = DR_COMPRESSION_RATE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_COMPRESSOR_MAX_AMPLITUDE,
 		.ctrl_selector = DR_MAXAMPL_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_COMPRESSOR_THRESHOLD,
 		.ctrl_selector = DR_THRESHOLD_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = true,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_SIGNED | UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_COMPRESSOR_ATTACK_TIME,
 		.ctrl_selector = DR_ATTACK_TIME_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_COMPRESSOR_RELEASE_TIME,
 		.ctrl_selector = DR_RELEASE_TIME_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EFFECT_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EFFECT_UNIT,
 	},
 };
 #endif /* CONFIG_USBH_UAC2_AUDIO_EFFECT_CONTROLS */
@@ -572,15 +703,29 @@ static const struct uac2_ctrl_mapping ctrl_map_processing_ud[] = {
 		.cid = AUDIO_CID_UD_ENABLE,
 		.ctrl_selector = UD_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_PROCESSING_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_PROCESSING_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_UD_ENABLE,
+		.ctrl_selector = UD_ENABLE_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_PROCESSING_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_UD_MODE_SELECT,
 		.ctrl_selector = UD_MODE_SELECT_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_PROCESSING_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_PROCESSING_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_UD_MODE_SELECT,
+		.ctrl_selector = UD_MODE_SELECT_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_PROCESSING_UNIT,
 	},
 };
 
@@ -590,15 +735,29 @@ static const struct uac2_ctrl_mapping ctrl_map_proc_dp[] = {
 		.cid = AUDIO_CID_DOLBY_ENABLE,
 		.ctrl_selector = DP_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_PROCESSING_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_PROCESSING_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_DOLBY_ENABLE,
+		.ctrl_selector = DP_ENABLE_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_PROCESSING_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_DOLBY_MODE,
 		.ctrl_selector = DP_MODE_SELECT_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_PROCESSING_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_PROCESSING_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_DOLBY_MODE,
+		.ctrl_selector = DP_MODE_SELECT_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_PROCESSING_UNIT,
 	},
 };
 
@@ -608,15 +767,31 @@ static const struct uac2_ctrl_mapping ctrl_map_proc_st[] = {
 		.cid = AUDIO_CID_STEREO_EXTENDER_ENABLE,
 		.ctrl_selector = ST_EXT_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_PROCESSING_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_PROCESSING_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_STEREO_EXTENDER_ENABLE,
+		.ctrl_selector = ST_EXT_ENABLE_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_PROCESSING_UNIT,
+	},
+	{
+		/* Width in UAC2 and spaciousness in UAC1 are the same thing. */
+		/* TODO: verify that. */
+		.cid = AUDIO_CID_STEREO_EXTENDER_WIDTH,
+		.ctrl_selector = ST_EXT_WIDTH_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_PROCESSING_UNIT,
 	},
 	{
 		.cid = AUDIO_CID_STEREO_EXTENDER_WIDTH,
 		.ctrl_selector = ST_EXT_WIDTH_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_2,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_PROCESSING_UNIT,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_PROCESSING_UNIT,
 	},
 };
 #endif /* CONFIG_USBH_UAC2_AUDIO_PROCESSING_CONTROLS */
@@ -627,8 +802,15 @@ static const struct uac2_ctrl_mapping ctrl_map_extension[] = {
 		.cid = AUDIO_CID_XU_ENABLE,
 		.ctrl_selector = XU_ENABLE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
-		.unit_subtype = AC_DESCRIPTOR_EXTENSION_UNIT,
+		.flags = UAC_CTRL_UAC1,
+		.unit_subtype = UAC1_AC_DESCRIPTOR_EXTENSION_UNIT,
+	},
+	{
+		.cid = AUDIO_CID_XU_ENABLE,
+		.ctrl_selector = XU_ENABLE_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC2,
+		.unit_subtype = UAC2_AC_DESCRIPTOR_EXTENSION_UNIT,
 	},
 };
 
@@ -638,19 +820,19 @@ static const struct uac2_ctrl_mapping ctrl_map_as_interface[] = {
 		.cid = AUDIO_CID_ACTIVE_ALT_SETTING,
 		.ctrl_selector = AS_ACT_ALT_SETTING_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_VALID_ALT_SETTINGS,
 		.ctrl_selector = AS_VAL_ALT_SETTINGS_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_AUDIO_DATA_FORMAT,
 		.ctrl_selector = AS_AUDIO_DATA_FORMAT_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 };
 
@@ -660,101 +842,113 @@ static const struct uac2_ctrl_mapping ctrl_map_encoder[] = {
 		.cid = AUDIO_CID_ENCODER_BIT_RATE,
 		.ctrl_selector = EN_BIT_RATE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_QUALITY,
 		.ctrl_selector = EN_QUALITY_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_VBR,
 		.ctrl_selector = EN_VBR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_TYPE,
 		.ctrl_selector = EN_TYPE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_ERROR,
 		.ctrl_selector = EN_ENCODER_ERROR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM1,
 		.ctrl_selector = EN_PARAM1_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM2,
 		.ctrl_selector = EN_PARAM2_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM3,
 		.ctrl_selector = EN_PARAM3_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM4,
 		.ctrl_selector = EN_PARAM4_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM5,
 		.ctrl_selector = EN_PARAM5_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM6,
 		.ctrl_selector = EN_PARAM6_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM7,
 		.ctrl_selector = EN_PARAM7_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_ENCODER_PARAM8,
 		.ctrl_selector = EN_PARAM8_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_3,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 };
 
 /* Endpoint controls */
 static const struct uac2_ctrl_mapping ctrl_map_endpoint[] = {
 	{
+		.cid = AUDIO_CID_SAMPLE_RATE,
+		.ctrl_selector = SAMPLING_FREQ_CONTROL,
+		.layout = UAC1_PARAM_LAYOUT_3BYTES,
+		.flags = UAC_CTRL_UAC1 | UAC_CTRL_EP,
+	},
+	{
 		.cid = AUDIO_CID_PITCH,
 		.ctrl_selector = EP_PITCH_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2 | UAC_CTRL_EP,
+	},
+	{
+		.cid = AUDIO_CID_PITCH,
+		.ctrl_selector = PITCH_CONTROL,
+		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
+		.flags = UAC_CTRL_UAC1 | UAC_CTRL_EP,
 	},
 	{
 		.cid = AUDIO_CID_DATA_OVERRUN,
 		.ctrl_selector = EP_DATA_OVERRUN_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2 | UAC_CTRL_EP,
 	},
 	{
 		.cid = AUDIO_CID_DATA_UNDERRUN,
 		.ctrl_selector = EP_DATA_UNDERRUN_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2 | UAC_CTRL_EP,
 	},
 };
 
@@ -765,43 +959,43 @@ static const struct uac2_ctrl_mapping ctrl_map_decoder_mpeg[] = {
 		.cid = AUDIO_CID_MPEG_DUAL_CHANNEL,
 		.ctrl_selector = MD_DUAL_CHANNEL_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_MPEG_SECOND_STEREO,
 		.ctrl_selector = MD_SECOND_STEREO_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_MPEG_MULTILINGUAL,
 		.ctrl_selector = MD_MULTILINGUAL_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_MPEG_DYN_RANGE,
 		.ctrl_selector = MD_DYN_RANGE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_MPEG_SCALING,
 		.ctrl_selector = MD_SCALING_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_MPEG_HILO_SCALING,
 		.ctrl_selector = MD_HILO_SCALING_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_MPEG_DECODER_ERROR,
 		.ctrl_selector = MD_DECODER_ERROR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 };
 
@@ -811,31 +1005,31 @@ static const struct uac2_ctrl_mapping ctrl_map_decoder_ac3[] = {
 		.cid = AUDIO_CID_AC3_MODE,
 		.ctrl_selector = AD_MODE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_AC3_DYN_RANGE,
 		.ctrl_selector = AD_DYN_RANGE_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_AC3_SCALING,
 		.ctrl_selector = AD_SCALING_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_AC3_HILO_SCALING,
 		.ctrl_selector = AD_HILO_SCALING_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 	{
 		.cid = AUDIO_CID_AC3_DECODER_ERROR,
 		.ctrl_selector = AD_DECODER_ERROR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 };
 
@@ -845,7 +1039,7 @@ static const struct uac2_ctrl_mapping ctrl_map_decoder_wma[] = {
 		.cid = AUDIO_CID_WMA_DECODER_ERROR,
 		.ctrl_selector = WD_DECODER_ERROR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 };
 
@@ -855,7 +1049,7 @@ static const struct uac2_ctrl_mapping ctrl_map_decoder_dts[] = {
 		.cid = AUDIO_CID_DTS_DECODER_ERROR,
 		.ctrl_selector = DD_DECODER_ERROR_CONTROL,
 		.layout = UAC2_PARAM_BLOCK_LAYOUT_1,
-		.is_signed = false,
+		.flags = UAC_CTRL_UAC2,
 	},
 };
 #endif /* CONFIG_USBH_UAC2_COMPRESSED_AUDIO_CONTROLS */
@@ -900,13 +1094,15 @@ static int audio_iso_in_req_cb(struct usb_device *const dev,
 static int audio_iso_out_req_cb(struct usb_device *const dev,
 				struct uhc_transfer *const xfer);
 
-/* Find control mapping by CID */
-static const struct uac2_ctrl_mapping *find_ctrl_mapping_by_cid(uint32_t cid)
+/* Find control mapping by CID TODO: write */
+static const struct uac2_ctrl_mapping *find_ctrl_mapping(uint32_t cid, uint8_t has_flags)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(all_ctrl_maps); i++) {
 		for (size_t j = 0; j < all_ctrl_maps[i].count; j++) {
-			if (all_ctrl_maps[i].map[j].cid == cid) {
-				return &all_ctrl_maps[i].map[j];
+			const struct uac2_ctrl_mapping *map = &all_ctrl_maps[i].map[j];
+
+			if (map->cid == cid && (map->flags & has_flags) == has_flags) {
+				return map;
 			}
 		}
 	}
@@ -914,12 +1110,64 @@ static const struct uac2_ctrl_mapping *find_ctrl_mapping_by_cid(uint32_t cid)
 	return NULL;
 }
 
+static const void *get_uac1_desc(const struct uac_device_descriptors *desc, uint8_t unit_subtype)
+{
+	switch (unit_subtype) {
+	case UAC1_AC_DESCRIPTOR_INPUT_TERMINAL:
+		return desc->uac1.input_terminal;
+	case UAC1_AC_DESCRIPTOR_OUTPUT_TERMINAL:
+		return desc->uac1.output_terminal;
+	case UAC1_AC_DESCRIPTOR_MIXER_UNIT:
+		return desc->uac1.mixer_unit;
+	case UAC1_AC_DESCRIPTOR_SELECTOR_UNIT:
+		return desc->uac1.selector_unit;
+	case UAC1_AC_DESCRIPTOR_FEATURE_UNIT:
+		return desc->uac1.feature_unit;
+	case UAC1_AC_DESCRIPTOR_PROCESSING_UNIT:
+		return desc->uac1.processing_unit;
+	default:
+		LOG_WRN("Unknown unit subtype: 0x%02x", unit_subtype);
+		return NULL;
+	}
+}
+
+static const void *get_uac2_desc(const struct uac_device_descriptors *desc, uint8_t unit_subtype)
+{
+	switch (unit_subtype) {
+	case UAC2_AC_DESCRIPTOR_CLOCK_SOURCE:
+		return desc->uac2.clock_source;
+	case UAC2_AC_DESCRIPTOR_CLOCK_SELECTOR:
+		return desc->uac2.clock_selector;
+	case UAC2_AC_DESCRIPTOR_CLOCK_MULTIPLIER:
+		return desc->uac2.clock_multiplier;
+	case UAC2_AC_DESCRIPTOR_INPUT_TERMINAL:
+		return desc->uac2.input_terminal;
+	case UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL:
+		return desc->uac2.output_terminal;
+	case UAC2_AC_DESCRIPTOR_MIXER_UNIT:
+		return desc->uac2.mixer_unit;
+	case UAC2_AC_DESCRIPTOR_SELECTOR_UNIT:
+		return desc->uac2.selector_unit;
+	case UAC2_AC_DESCRIPTOR_FEATURE_UNIT:
+		return desc->uac2.feature_unit;
+	case UAC2_AC_DESCRIPTOR_EFFECT_UNIT:
+		return desc->uac2.effect_unit;
+	case UAC2_AC_DESCRIPTOR_PROCESSING_UNIT:
+		return desc->uac2.processing_unit;
+	case UAC2_AC_DESCRIPTOR_EXTENSION_UNIT:
+		return desc->uac2.extension_unit;
+	default:
+		LOG_WRN("Unknown unit subtype: 0x%02x", unit_subtype);
+		return NULL;
+	}
+}
+
 /* Find entity descriptor in audio path by subtype */
-static const void *find_entity_in_path(struct uac2_host_data *host_data,
+static const void *find_entity_in_path(struct uac_host_data *host_data,
 				       enum usbh_uac2_stream_dir dir,
 				       uint8_t unit_subtype)
 {
-	const struct uac2_device_descriptors *desc;
+	const struct uac_device_descriptors *desc;
 
 	if (dir == USBH_CAPTURE) {
 		desc = &host_data->in_descriptors;
@@ -938,77 +1186,67 @@ static const void *find_entity_in_path(struct uac2_host_data *host_data,
 		}
 	}
 
-	switch (unit_subtype) {
-	case AC_DESCRIPTOR_CLOCK_SOURCE:
-		return desc->clock_source;
-
-	case AC_DESCRIPTOR_CLOCK_SELECTOR:
-		return desc->clock_selector;
-
-	case AC_DESCRIPTOR_CLOCK_MULTIPLIER:
-		return desc->clock_multiplier;
-
-	case AC_DESCRIPTOR_INPUT_TERMINAL:
-		return desc->input_terminal;
-
-	case AC_DESCRIPTOR_OUTPUT_TERMINAL:
-		return desc->output_terminal;
-
-	case AC_DESCRIPTOR_MIXER_UNIT:
-		return desc->mixer_unit;
-
-	case AC_DESCRIPTOR_SELECTOR_UNIT:
-		return desc->selector_unit;
-
-	case AC_DESCRIPTOR_FEATURE_UNIT:
-		return desc->feature_unit;
-
-	case AC_DESCRIPTOR_EFFECT_UNIT:
-		return desc->effect_unit;
-
-	case AC_DESCRIPTOR_PROCESSING_UNIT:
-		return desc->processing_unit;
-
-	case AC_DESCRIPTOR_EXTENSION_UNIT:
-		return desc->extension_unit;
-
-	default:
-		LOG_WRN("Unknown unit subtype: 0x%02x", unit_subtype);
-		return NULL;
+	if (is_uac2(host_data)) {
+		return get_uac2_desc(desc, unit_subtype);
+	} else {
+		return get_uac1_desc(desc, unit_subtype);
 	}
 }
 
 /* Get entity ID from descriptor */
-static uint8_t get_entity_id(const void *entity, uint8_t unit_subtype)
+static uint8_t get_entity_id_uac2(const void *entity, uint8_t unit_subtype)
 {
 	switch (unit_subtype) {
-	case AC_DESCRIPTOR_CLOCK_SOURCE:
+	case UAC2_AC_DESCRIPTOR_CLOCK_SOURCE:
 		return ((const struct uac2_clock_source_descriptor *)entity)
 			->bClockID;
-	case AC_DESCRIPTOR_CLOCK_SELECTOR:
+	case UAC2_AC_DESCRIPTOR_CLOCK_SELECTOR:
 		return ((const struct uac2_clock_selector_descriptor *)entity)
 			->bClockID;
-	case AC_DESCRIPTOR_CLOCK_MULTIPLIER:
+	case UAC2_AC_DESCRIPTOR_CLOCK_MULTIPLIER:
 		return ((const struct uac2_clock_multiplier_descriptor *)entity)
 			->bClockID;
-	case AC_DESCRIPTOR_INPUT_TERMINAL:
+	case UAC2_AC_DESCRIPTOR_INPUT_TERMINAL:
 		return ((const struct uac2_input_terminal_descriptor *)entity)
 			->bTerminalID;
-	case AC_DESCRIPTOR_OUTPUT_TERMINAL:
+	case UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL:
 		return ((const struct uac2_output_terminal_descriptor *)entity)
 			->bTerminalID;
-	case AC_DESCRIPTOR_MIXER_UNIT:
+	case UAC2_AC_DESCRIPTOR_MIXER_UNIT:
 		return ((const struct uac2_mixer_unit_descriptor *)entity)->bUnitID;
-	case AC_DESCRIPTOR_SELECTOR_UNIT:
+	case UAC2_AC_DESCRIPTOR_SELECTOR_UNIT:
 		return ((const struct uac2_selector_unit_descriptor *)entity)->bUnitID;
-	case AC_DESCRIPTOR_FEATURE_UNIT:
+	case UAC2_AC_DESCRIPTOR_FEATURE_UNIT:
 		return ((const struct uac2_feature_unit_descriptor *)entity)->bUnitID;
-	case AC_DESCRIPTOR_EFFECT_UNIT:
+	case UAC2_AC_DESCRIPTOR_EFFECT_UNIT:
 		return ((const struct uac2_effect_unit_descriptor *)entity)->bUnitID;
-	case AC_DESCRIPTOR_PROCESSING_UNIT:
+	case UAC2_AC_DESCRIPTOR_PROCESSING_UNIT:
 		return ((const struct uac2_processing_unit_descriptor *)entity)->bUnitID;
-	case AC_DESCRIPTOR_EXTENSION_UNIT:
+	case UAC2_AC_DESCRIPTOR_EXTENSION_UNIT:
 		return ((const struct uac2_extension_unit_descriptor *)entity)->bUnitID;
+	default:
+		return 0;
+	}
+}
+
+/* Get entity ID from descriptor */
+static uint8_t get_entity_id_uac1(const void *entity, uint8_t unit_subtype)
+{
+	switch (unit_subtype) {
+	case UAC1_AC_DESCRIPTOR_INPUT_TERMINAL:
+		return ((const struct uac1_input_terminal_descriptor *)entity)->bTerminalID;
+	case UAC1_AC_DESCRIPTOR_OUTPUT_TERMINAL:
+		return ((const struct uac1_output_terminal_descriptor *)entity)->bTerminalID;
+	case UAC1_AC_DESCRIPTOR_MIXER_UNIT:
+		return ((const struct uac1_mixer_unit_descriptor *)entity)->bUnitID;
+	case UAC1_AC_DESCRIPTOR_SELECTOR_UNIT:
+		return ((const struct uac1_selector_unit_descriptor *)entity)->bUnitID;
+	case UAC1_AC_DESCRIPTOR_FEATURE_UNIT:
+		return ((const struct uac1_feature_unit_descriptor *)entity)->bUnitID;
+	case UAC1_AC_DESCRIPTOR_PROCESSING_UNIT:
+		return ((const struct uac1_processing_unit_descriptor *)entity)->bUnitID;
+	case UAC1_AC_DESCRIPTOR_EXTENSION_UNIT:
+		return ((const struct uac1_extension_unit_descriptor *)entity)->bUnitID;
 	default:
 		return 0;
 	}
@@ -1023,7 +1261,7 @@ static bool ac_header_is_valid(const void *const desc)
 		return false;
 	}
 
-	return header_desc->bDescriptorSubtype == AC_DESCRIPTOR_HEADER;
+	return header_desc->bDescriptorSubtype == UAC2_AC_DESCRIPTOR_HEADER; /* TODO: explicitly handle UAC1. */
 }
 
 static const void *get_desc_ac_end(const struct usb_if_descriptor *const if_desc)
@@ -1049,7 +1287,10 @@ static const void *get_desc_ac_end(const struct usb_if_descriptor *const if_desc
 /* Check if terminal type is USB Streaming */
 static bool is_usb_streaming_terminal(uint16_t terminal_type)
 {
-	return (terminal_type == USB_TERMINAL_STREAMING);
+	// TODO: Check must depend on UAC version.
+	return (terminal_type == USB_TERMINAL_STREAMING);// ||
+	       //(terminal_type == USB_TERMINAL_MICROPHONE) ||
+	       //(terminal_type == USB_TERMINAL_SPEAKER);
 }
 
 static const void *find_entity_by_id(const struct usb_if_descriptor *ctrl_iface,
@@ -1079,48 +1320,10 @@ static const void *find_entity_by_id(const struct usb_if_descriptor *ctrl_iface,
 			continue;
 		}
 
-		switch (descriptor_subtype) {
-		case AC_DESCRIPTOR_CLOCK_SOURCE:
-			desc_id = ((const struct uac2_clock_source_descriptor *)desc)
-				->bClockID;
-			break;
-		case AC_DESCRIPTOR_CLOCK_SELECTOR:
-			desc_id = ((const struct uac2_clock_selector_descriptor *)desc)
-				->bClockID;
-		case AC_DESCRIPTOR_INPUT_TERMINAL:
-			desc_id = ((const struct uac2_input_terminal_descriptor *)desc)
-				->bTerminalID;
-			break;
-		case AC_DESCRIPTOR_OUTPUT_TERMINAL:
-			desc_id = ((const struct uac2_output_terminal_descriptor *)desc)
-				->bTerminalID;
-			break;
-		case AC_DESCRIPTOR_MIXER_UNIT:
-			desc_id = ((const struct uac2_mixer_unit_descriptor *)desc)
-				->bUnitID;
-			break;
-		case AC_DESCRIPTOR_SELECTOR_UNIT:
-			desc_id = ((const struct uac2_selector_unit_descriptor *)desc)
-				->bUnitID;
-			break;
-		case AC_DESCRIPTOR_FEATURE_UNIT:
-			desc_id = ((const struct uac2_feature_unit_descriptor *)desc)
-				->bUnitID;
-			break;
-		case AC_DESCRIPTOR_EFFECT_UNIT:
-			desc_id = ((const struct uac2_effect_unit_descriptor *)desc)
-				->bUnitID;
-			break;
-		case AC_DESCRIPTOR_PROCESSING_UNIT:
-			desc_id = ((const struct uac2_processing_unit_descriptor *)desc)
-				->bUnitID;
-			break;
-		case AC_DESCRIPTOR_EXTENSION_UNIT:
-			desc_id = ((const struct uac2_extension_unit_descriptor *)desc)
-				->bUnitID;
-			break;
-		default:
-			continue;
+		if (ctrl_iface->bInterfaceProtocol == 0x20U) { /* TODO: Do this properly. */
+			desc_id = get_entity_id_uac2(desc, descriptor_subtype);
+		} else {
+			desc_id = get_entity_id_uac1(desc, descriptor_subtype);
 		}
 
 		if (desc_id == entity_id) {
@@ -1131,10 +1334,99 @@ static const void *find_entity_by_id(const struct usb_if_descriptor *ctrl_iface,
 	return NULL;
 }
 
+/**
+ * @brief Retrieve Source ID's from the provided Entity Descriptor of UAC2 interface.
+ *
+ * @param cs_desc Pointer to the entity descriptor.
+ * @param ptr_out Address of the first Source ID will be written here.
+ * @param count_out Amount of Source IDs under ptr_out.
+ */
+static void get_source_id_uac2(const struct usb_cs_desc_header *cs_desc, const uint8_t **ptr_out,
+			       uint8_t *count_out)
+{
+	switch (cs_desc->bDescriptorSubtype) {
+	case UAC2_AC_DESCRIPTOR_FEATURE_UNIT:
+		*ptr_out = &((const struct uac2_feature_unit_descriptor *)cs_desc)->bSourceID;
+		*count_out = 1U;
+		break;
+	case UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL:
+		*ptr_out = &((const struct uac2_output_terminal_descriptor *)cs_desc)->bSourceID;
+		*count_out = 1U;
+		break;
+	case UAC2_AC_DESCRIPTOR_EFFECT_UNIT:
+		*ptr_out = &((const struct uac2_effect_unit_descriptor *)cs_desc)->bSourceID;
+		*count_out = 1U;
+		break;
+	case UAC2_AC_DESCRIPTOR_MIXER_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 5U; /* TODO: Check the offsets. */
+		*count_out = ((const struct uac2_mixer_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	case UAC2_AC_DESCRIPTOR_SELECTOR_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 5U;
+		*count_out = ((const struct uac2_selector_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	case UAC2_AC_DESCRIPTOR_PROCESSING_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 7U;
+		*count_out = ((const struct uac2_processing_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	case UAC2_AC_DESCRIPTOR_EXTENSION_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 7U;
+		*count_out = ((const struct uac2_extension_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	default:
+		*ptr_out = NULL;
+		*count_out = 0U;
+		break;
+	}
+}
+
+/**
+ * @brief Retrieve Source ID's from the provided Entity Descriptor of UAC1 interface.
+ *
+ * @param cs_desc Pointer to the entity descriptor.
+ * @param ptr_out Address of the first Source ID will be written here.
+ * @param count_out Amount of Source IDs under ptr_out.
+ * @return int 0 on success, negative error on failure.
+ */
+static void get_source_id_uac1(const struct usb_cs_desc_header *cs_desc, const uint8_t **ptr_out,
+			       uint8_t *count_out)
+{
+	switch (cs_desc->bDescriptorSubtype) {
+	case UAC1_AC_DESCRIPTOR_FEATURE_UNIT: /* TODO: check if the constants are the same for UAC1 and UAC2. */
+		*ptr_out = &((const struct uac1_feature_unit_descriptor *)cs_desc)->bSourceID;
+		*count_out = 1U;
+		break;
+	case UAC1_AC_DESCRIPTOR_OUTPUT_TERMINAL:
+		*ptr_out = &((const struct uac1_output_terminal_descriptor *)cs_desc)->bSourceID;
+		*count_out = 1U;
+		break;
+	case UAC1_AC_DESCRIPTOR_MIXER_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 5U;
+		*count_out = ((const struct uac1_mixer_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	case UAC1_AC_DESCRIPTOR_SELECTOR_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 5U;
+		*count_out = ((const struct uac1_selector_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	case UAC1_AC_DESCRIPTOR_PROCESSING_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 7U;
+		*count_out = ((const struct uac1_processing_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	case UAC1_AC_DESCRIPTOR_EXTENSION_UNIT:
+		*ptr_out = (const uint8_t *)cs_desc + 7U;
+		*count_out = ((const struct uac1_extension_unit_descriptor *)cs_desc)->bNrInPins;
+		break;
+	default:
+		*ptr_out = NULL;
+		*count_out = 0U;
+		break;
+	}
+}
+
 static const void *find_unit_by_source_id(const struct usb_if_descriptor *ctrl_iface,
-					const void *ctrl_end,
-					uint8_t source_id,
-					uint8_t unit_subtype)
+					  const void *ctrl_end,
+					  uint8_t source_id,
+					  uint8_t unit_subtype)
 {
 	const struct usb_desc_header *desc = (const void *)ctrl_iface;
 	const struct usb_cs_desc_header *cs_desc;
@@ -1155,106 +1447,29 @@ static const void *find_unit_by_source_id(const struct usb_if_descriptor *ctrl_i
 			continue;
 		}
 
-		switch (unit_subtype) {
-		case AC_DESCRIPTOR_FEATURE_UNIT: {
-			const struct uac2_feature_unit_descriptor *fu;
-
-			fu = (const void *)desc;
-			if (fu->bSourceID == source_id) {
-				return fu;
-			}
-			break;
+		const uint8_t *source_ids;
+		uint8_t source_ids_count;
+		if (ctrl_iface->bInterfaceProtocol == 0x20) { /* TODO: make a proper condition. */
+			get_source_id_uac2(cs_desc, &source_ids, &source_ids_count);
+		} else {
+			get_source_id_uac1(cs_desc, &source_ids, &source_ids_count);
 		}
 
-		case AC_DESCRIPTOR_OUTPUT_TERMINAL: {
-			const struct uac2_output_terminal_descriptor *ot;
-
-			ot = (const void *)desc;
-			if (ot->bSourceID == source_id) {
-				return ot;
+		for (uint8_t i = 0U; i < source_ids_count; ++i) {
+			if (source_ids[i] == source_id) {
+				return cs_desc;
 			}
-			break;
-		}
-
-		case AC_DESCRIPTOR_EFFECT_UNIT: {
-			const struct uac2_effect_unit_descriptor *eu;
-
-			eu = (const void *)desc;
-			if (eu->bSourceID == source_id) {
-				return eu;
-			}
-			break;
-		}
-
-		case AC_DESCRIPTOR_MIXER_UNIT: {
-			const struct uac2_mixer_unit_descriptor *mu;
-			const uint8_t *baSourceID;
-
-			mu = (const void *)desc;
-			baSourceID = (const uint8_t *)mu + 5;
-			for (uint8_t i = 0; i < mu->bNrInPins; i++) {
-				if (baSourceID[i] == source_id) {
-					return mu;
-				}
-			}
-			break;
-		}
-
-		case AC_DESCRIPTOR_SELECTOR_UNIT: {
-			const struct uac2_selector_unit_descriptor *su;
-			const uint8_t *baSourceID;
-
-			su = (const void *)desc;
-			baSourceID = (const uint8_t *)su + 5;
-			for (uint8_t i = 0; i < su->bNrInPins; i++) {
-				if (baSourceID[i] == source_id) {
-					return su;
-				}
-			}
-			break;
-		}
-
-		case AC_DESCRIPTOR_PROCESSING_UNIT: {
-			const struct uac2_processing_unit_descriptor *pu;
-			const uint8_t *baSourceID;
-
-			pu = (const void *)desc;
-			baSourceID = (const uint8_t *)pu + 7;
-			for (uint8_t i = 0; i < pu->bNrInPins; i++) {
-				if (baSourceID[i] == source_id) {
-					return pu;
-				}
-			}
-			break;
-		}
-
-		case AC_DESCRIPTOR_EXTENSION_UNIT: {
-			const struct uac2_extension_unit_descriptor *xu;
-			const uint8_t *baSourceID;
-
-			xu = (const void *)desc;
-			baSourceID = (const uint8_t *)xu + 7;
-			for (uint8_t i = 0; i < xu->bNrInPins; i++) {
-				if (baSourceID[i] == source_id) {
-					return xu;
-				}
-			}
-			break;
-		}
-
-		default:
-			break;
 		}
 	}
 
 	return NULL;
 }
 
-static int parse_playback_path(const struct usb_if_descriptor *ctrl_iface,
-			       const void *ctrl_end,
-			       const struct uac2_input_terminal_descriptor *it,
-			       struct uac2_device_descriptors *descriptors,
-			       uint8_t *clock_source_id)
+static int parse_playback_path_uac2(const struct usb_if_descriptor *ctrl_iface,
+				    const void *ctrl_end,
+				    const struct uac2_input_terminal_descriptor *it,
+				    struct uac_device_descriptors *descriptors,
+				    uint8_t *clock_source_id)
 {
 	const struct uac2_output_terminal_descriptor *ot;
 	const struct uac2_feature_unit_descriptor *fu;
@@ -1267,54 +1482,54 @@ static int parse_playback_path(const struct usb_if_descriptor *ctrl_iface,
 
 	LOG_DBG("USB Streaming IT ID=%u -> Playback path", it->bTerminalID);
 
-	descriptors->input_terminal = it;
+	descriptors->uac2.input_terminal = it;
 	*clock_source_id = it->bCSourceID;
 	entity_id = it->bTerminalID;
 
 	eu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
-				     AC_DESCRIPTOR_EFFECT_UNIT);
+				     UAC2_AC_DESCRIPTOR_EFFECT_UNIT);
 	if (eu != NULL) {
-		descriptors->effect_unit = eu;
+		descriptors->uac2.effect_unit = eu;
 		LOG_DBG("EU: ID=%u Type=0x%04x", eu->bUnitID,
 			sys_le16_to_cpu(eu->wEffectType));
 		entity_id = eu->bUnitID;
 	}
 
 	pu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
-				     AC_DESCRIPTOR_PROCESSING_UNIT);
+				     UAC2_AC_DESCRIPTOR_PROCESSING_UNIT);
 	if (pu != NULL) {
-		descriptors->processing_unit = pu;
+		descriptors->uac2.processing_unit = pu;
 		LOG_DBG("PU: ID=%u Type=0x%04x", pu->bUnitID,
 			sys_le16_to_cpu(pu->wProcessType));
 		entity_id = pu->bUnitID;
 	}
 
 	xu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
-				     AC_DESCRIPTOR_EXTENSION_UNIT);
+				     UAC2_AC_DESCRIPTOR_EXTENSION_UNIT);
 	if (xu != NULL) {
-		descriptors->extension_unit = xu;
+		descriptors->uac2.extension_unit = xu;
 		LOG_DBG("XU: ID=%u", xu->bUnitID);
 		entity_id = xu->bUnitID;
 	}
 
 	mu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
-				     AC_DESCRIPTOR_MIXER_UNIT);
+				     UAC2_AC_DESCRIPTOR_MIXER_UNIT);
 	if (mu != NULL) {
-		descriptors->mixer_unit = mu;
+		descriptors->uac2.mixer_unit = mu;
 		LOG_DBG("MU: ID=%u", mu->bUnitID);
 		entity_id = mu->bUnitID;
 	}
 
 	fu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
-				     AC_DESCRIPTOR_FEATURE_UNIT);
+				     UAC2_AC_DESCRIPTOR_FEATURE_UNIT);
 	if (fu != NULL) {
-		descriptors->feature_unit = fu;
+		descriptors->uac2.feature_unit = fu;
 		LOG_DBG("FU: ID=%u", fu->bUnitID);
 		entity_id = fu->bUnitID;
 	}
 
 	ot = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
-				     AC_DESCRIPTOR_OUTPUT_TERMINAL);
+				     UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL);
 	if (ot != NULL) {
 		terminal_type = sys_le16_to_cpu(ot->wTerminalType);
 
@@ -1323,7 +1538,7 @@ static int parse_playback_path(const struct usb_if_descriptor *ctrl_iface,
 			return -EINVAL;
 		}
 
-		descriptors->output_terminal = ot;
+		descriptors->uac2.output_terminal = ot;
 		LOG_DBG("OT: ID=%u Type=0x%04x", ot->bTerminalID, terminal_type);
 
 		if (*clock_source_id == 0) {
@@ -1334,11 +1549,79 @@ static int parse_playback_path(const struct usb_if_descriptor *ctrl_iface,
 	return 0;
 }
 
-static int parse_capture_path(const struct usb_if_descriptor *ctrl_iface,
-			      const void *ctrl_end,
-			      const struct uac2_output_terminal_descriptor *ot,
-			      struct uac2_device_descriptors *descriptors,
-			      uint8_t *clock_source_id)
+static int parse_playback_path_uac1(const struct usb_if_descriptor *ctrl_iface,
+				    const void *ctrl_end,
+				    const struct uac1_input_terminal_descriptor *it,
+				    struct uac_device_descriptors *descriptors)
+{
+	const struct uac1_output_terminal_descriptor *ot;
+	const struct uac1_feature_unit_descriptor *fu;
+	const struct uac1_mixer_unit_descriptor *mu;
+	const struct uac1_processing_unit_descriptor *pu;
+	const struct uac1_extension_unit_descriptor *xu;
+	uint8_t entity_id;
+	uint16_t terminal_type;
+
+	LOG_DBG("USB Streaming IT ID=%u -> Playback path", it->bTerminalID);
+
+	descriptors->uac1.input_terminal = it;
+	entity_id = it->bTerminalID;
+
+	pu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
+				     UAC1_AC_DESCRIPTOR_PROCESSING_UNIT);
+	if (pu != NULL) {
+		descriptors->uac1.processing_unit = pu;
+		LOG_DBG("PU: ID=%u Type=0x%04x", pu->bUnitID,
+			sys_le16_to_cpu(pu->wProcessType));
+		entity_id = pu->bUnitID;
+	}
+
+	xu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
+				     UAC1_AC_DESCRIPTOR_EXTENSION_UNIT);
+	if (xu != NULL) {
+		descriptors->uac1.extension_unit = xu;
+		LOG_DBG("XU: ID=%u", xu->bUnitID);
+		entity_id = xu->bUnitID;
+	}
+
+	mu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
+				     UAC1_AC_DESCRIPTOR_MIXER_UNIT);
+	if (mu != NULL) {
+		descriptors->uac1.mixer_unit = mu;
+		LOG_DBG("MU: ID=%u", mu->bUnitID);
+		entity_id = mu->bUnitID;
+	}
+
+	fu = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
+				     UAC1_AC_DESCRIPTOR_FEATURE_UNIT);
+	if (fu != NULL) {
+		descriptors->uac1.feature_unit = fu;
+		LOG_DBG("FU: ID=%u", fu->bUnitID);
+		entity_id = fu->bUnitID;
+	}
+
+	ot = find_unit_by_source_id(ctrl_iface, ctrl_end, entity_id,
+				     UAC1_AC_DESCRIPTOR_OUTPUT_TERMINAL);
+	if (ot != NULL) {
+		terminal_type = sys_le16_to_cpu(ot->wTerminalType);
+
+		if (is_usb_streaming_terminal(terminal_type)) {
+			LOG_ERR("Playback path cannot have USB Streaming OT");
+			return -EINVAL;
+		}
+
+		descriptors->uac1.output_terminal = ot;
+		LOG_DBG("OT: ID=%u Type=0x%04x", ot->bTerminalID, terminal_type);
+	}
+
+	return 0;
+}
+
+static int parse_capture_path_uac2(const struct usb_if_descriptor *ctrl_iface,
+				   const void *ctrl_end,
+				   const struct uac2_output_terminal_descriptor *ot,
+				   struct uac_device_descriptors *descriptors,
+				   uint8_t *clock_source_id)
 {
 	const struct uac2_input_terminal_descriptor *it;
 	const struct uac2_feature_unit_descriptor *fu;
@@ -1352,14 +1635,14 @@ static int parse_capture_path(const struct usb_if_descriptor *ctrl_iface,
 
 	LOG_DBG("USB Streaming OT ID=%u -> Capture path", ot->bTerminalID);
 
-	descriptors->output_terminal = ot;
+	descriptors->uac2.output_terminal = ot;
 	*clock_source_id = ot->bCSourceID;
 	entity_id = ot->bSourceID;
 
 	su = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
-			       AC_DESCRIPTOR_SELECTOR_UNIT);
+			       UAC2_AC_DESCRIPTOR_SELECTOR_UNIT);
 	if (su != NULL) {
-		descriptors->selector_unit = su;
+		descriptors->uac2.selector_unit = su;
 		LOG_DBG("SU: ID=%u", su->bUnitID);
 
 		baSourceID = (const uint8_t *)su + 5;
@@ -1367,17 +1650,17 @@ static int parse_capture_path(const struct usb_if_descriptor *ctrl_iface,
 	}
 
 	fu = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
-			       AC_DESCRIPTOR_FEATURE_UNIT);
+			       UAC2_AC_DESCRIPTOR_FEATURE_UNIT);
 	if (fu != NULL) {
-		descriptors->feature_unit = fu;
+		descriptors->uac2.feature_unit = fu;
 		LOG_DBG("FU: ID=%u", fu->bUnitID);
 		entity_id = fu->bSourceID;
 	}
 
 	xu = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
-			       AC_DESCRIPTOR_EXTENSION_UNIT);
+			       UAC2_AC_DESCRIPTOR_EXTENSION_UNIT);
 	if (xu != NULL) {
-		descriptors->extension_unit = xu;
+		descriptors->uac2.extension_unit = xu;
 		LOG_DBG("XU: ID=%u", xu->bUnitID);
 
 		baSourceID = (const uint8_t *)xu + 7;
@@ -1387,9 +1670,9 @@ static int parse_capture_path(const struct usb_if_descriptor *ctrl_iface,
 	}
 
 	pu = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
-			       AC_DESCRIPTOR_PROCESSING_UNIT);
+			       UAC2_AC_DESCRIPTOR_PROCESSING_UNIT);
 	if (pu != NULL) {
-		descriptors->processing_unit = pu;
+		descriptors->uac2.processing_unit = pu;
 		LOG_DBG("PU: ID=%u, Type=0x%04x", pu->bUnitID,
 			sys_le16_to_cpu(pu->wProcessType));
 
@@ -1400,16 +1683,16 @@ static int parse_capture_path(const struct usb_if_descriptor *ctrl_iface,
 	}
 
 	eu = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
-			       AC_DESCRIPTOR_EFFECT_UNIT);
+			       UAC2_AC_DESCRIPTOR_EFFECT_UNIT);
 	if (eu != NULL) {
-		descriptors->effect_unit = eu;
+		descriptors->uac2.effect_unit = eu;
 		LOG_DBG("EU: ID=%u, Type=0x%04x", eu->bUnitID,
 			sys_le16_to_cpu(eu->wEffectType));
 		entity_id = eu->bSourceID;
 	}
 
 	it = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
-			       AC_DESCRIPTOR_INPUT_TERMINAL);
+			       UAC2_AC_DESCRIPTOR_INPUT_TERMINAL);
 	if (it != NULL) {
 		terminal_type = sys_le16_to_cpu(it->wTerminalType);
 
@@ -1418,7 +1701,7 @@ static int parse_capture_path(const struct usb_if_descriptor *ctrl_iface,
 			return -EINVAL;
 		}
 
-		descriptors->input_terminal = it;
+		descriptors->uac2.input_terminal = it;
 		LOG_DBG("IT: ID=%u, Type=0x%04x", it->bTerminalID, terminal_type);
 
 		if (it->bCSourceID != 0) {
@@ -1429,6 +1712,85 @@ static int parse_capture_path(const struct usb_if_descriptor *ctrl_iface,
 	if (*clock_source_id == 0) {
 		*clock_source_id = ot->bCSourceID;
 		LOG_DBG("Using OT bCSourceID=%u as fallback", *clock_source_id);
+	}
+
+	return 0;
+}
+
+static int parse_capture_path_uac1(const struct usb_if_descriptor *ctrl_iface,
+				   const void *ctrl_end,
+				   const struct uac1_output_terminal_descriptor *ot,
+				   struct uac_device_descriptors *descriptors)
+{
+	const struct uac1_input_terminal_descriptor *it;
+	const struct uac1_feature_unit_descriptor *fu;
+	const struct uac1_selector_unit_descriptor *su;
+	const struct uac1_processing_unit_descriptor *pu;
+	const struct uac1_extension_unit_descriptor *xu;
+	const uint8_t *baSourceID;
+	uint8_t entity_id;
+	uint16_t terminal_type;
+
+	LOG_DBG("USB Streaming OT ID=%u -> Capture path", ot->bTerminalID);
+
+	descriptors->uac1.output_terminal = ot;
+	entity_id = ot->bSourceID;
+
+	su = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
+			       UAC1_AC_DESCRIPTOR_SELECTOR_UNIT);
+	if (su != NULL) {
+		descriptors->uac1.selector_unit = su;
+		LOG_DBG("SU: ID=%u", su->bUnitID);
+
+		baSourceID = (const uint8_t *)su + 5U;
+		entity_id = baSourceID[0];
+	}
+
+	fu = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
+			       UAC1_AC_DESCRIPTOR_FEATURE_UNIT);
+	if (fu != NULL) {
+		descriptors->uac1.feature_unit = fu;
+		LOG_DBG("FU: ID=%u", fu->bUnitID);
+		entity_id = fu->bSourceID;
+	}
+
+	xu = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
+			       UAC1_AC_DESCRIPTOR_EXTENSION_UNIT);
+	if (xu != NULL) {
+		descriptors->uac1.extension_unit = xu;
+		LOG_DBG("XU: ID=%u", xu->bUnitID);
+
+		baSourceID = (const uint8_t *)xu + 7U;
+		if (xu->bNrInPins > 0U) {
+			entity_id = baSourceID[0U];
+		}
+	}
+
+	pu = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
+			       UAC1_AC_DESCRIPTOR_PROCESSING_UNIT);
+	if (pu != NULL) {
+		descriptors->uac1.processing_unit = pu;
+		LOG_DBG("PU: ID=%u, Type=0x%04x", pu->bUnitID,
+			sys_le16_to_cpu(pu->wProcessType));
+
+		baSourceID = (const uint8_t *)pu + 7U;
+		if (pu->bNrInPins > 0U) {
+			entity_id = baSourceID[0U];
+		}
+	}
+
+	it = find_entity_by_id(ctrl_iface, ctrl_end, entity_id,
+			       UAC1_AC_DESCRIPTOR_INPUT_TERMINAL);
+	if (it != NULL) {
+		terminal_type = sys_le16_to_cpu(it->wTerminalType);
+
+		if (is_usb_streaming_terminal(terminal_type)) {
+			LOG_ERR("Capture path has USB Streaming IT");
+			return -EINVAL;
+		}
+
+		descriptors->uac1.input_terminal = it;
+		LOG_DBG("IT: ID=%u, Type=0x%04x", it->bTerminalID, terminal_type);
 	}
 
 	return 0;
@@ -1448,14 +1810,14 @@ static int find_clock_source(
 	/* A condition to prevent infinite loops */
 	while (path_len < 254) {
 		clk_ent = find_entity_by_id(ctrl_iface, ctrl_end, cur_clk_ent_id,
-			AC_DESCRIPTOR_CLOCK_SOURCE);
+					    UAC2_AC_DESCRIPTOR_CLOCK_SOURCE);
 		if (clk_ent != NULL) {
 			*clock_source_out = clk_ent;
 			return 0;
 		}
 
 		clk_ent = find_entity_by_id(ctrl_iface, ctrl_end, cur_clk_ent_id,
-			AC_DESCRIPTOR_CLOCK_MULTIPLIER);
+					    UAC2_AC_DESCRIPTOR_CLOCK_MULTIPLIER);
 		if (clk_ent != NULL) {
 			LOG_DBG("Following through the Clock Multiplier ID=%u", cur_clk_ent_id);
 			const struct uac2_clock_multiplier_descriptor *desc = clk_ent;
@@ -1464,7 +1826,7 @@ static int find_clock_source(
 		}
 
 		clk_ent = find_entity_by_id(ctrl_iface, ctrl_end, cur_clk_ent_id,
-			AC_DESCRIPTOR_CLOCK_SELECTOR);
+					    UAC2_AC_DESCRIPTOR_CLOCK_SELECTOR);
 		if (clk_ent != NULL) {
 			LOG_DBG("Following through the Clock Selector ID=%u", cur_clk_ent_id);
 			const struct uac2_clock_selector_descriptor *desc = clk_ent;
@@ -1484,11 +1846,11 @@ static int find_clock_source(
 	return -EINVAL;
 }
 
-static int parse_ac_descriptors(struct uac2_host_data *const host_data,
-				const struct usb_if_descriptor *ctrl_iface,
-				const void *ctrl_end,
-				uint8_t terminal_link_id,
-				struct uac2_device_descriptors *descriptors)
+static int parse_ac_descriptors_uac2(struct uac_host_data *const host_data,
+				     const struct usb_if_descriptor *ctrl_iface,
+				     const void *ctrl_end,
+				     uint8_t terminal_link_id,
+				     struct uac_device_descriptors *descriptors)
 {
 	const struct uac2_input_terminal_descriptor *it;
 	const struct uac2_output_terminal_descriptor *ot;
@@ -1500,7 +1862,7 @@ static int parse_ac_descriptors(struct uac2_host_data *const host_data,
 	LOG_DBG("Tracing audio path from Terminal Link ID=%u", terminal_link_id);
 
 	it = find_entity_by_id(ctrl_iface, ctrl_end, terminal_link_id,
-			       AC_DESCRIPTOR_INPUT_TERMINAL);
+			       UAC2_AC_DESCRIPTOR_INPUT_TERMINAL);
 
 	if (it != NULL) {
 		terminal_type = sys_le16_to_cpu(it->wTerminalType);
@@ -1510,14 +1872,14 @@ static int parse_ac_descriptors(struct uac2_host_data *const host_data,
 			return -EINVAL;
 		}
 
-		ret = parse_playback_path(ctrl_iface, ctrl_end, it, descriptors,
-					  &clock_entity_id);
+		ret = parse_playback_path_uac2(ctrl_iface, ctrl_end, it, descriptors,
+					       &clock_entity_id);
 		if (ret != 0) {
 			return ret;
 		}
 	} else {
 		ot = find_entity_by_id(ctrl_iface, ctrl_end, terminal_link_id,
-				       AC_DESCRIPTOR_OUTPUT_TERMINAL);
+				       UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL);
 		if (ot == NULL) {
 			LOG_ERR("Terminal ID=%u not found", terminal_link_id);
 			return -ENOENT;
@@ -1530,8 +1892,8 @@ static int parse_ac_descriptors(struct uac2_host_data *const host_data,
 			return -EINVAL;
 		}
 
-		ret = parse_capture_path(ctrl_iface, ctrl_end, ot, descriptors,
-					 &clock_entity_id);
+		ret = parse_capture_path_uac2(ctrl_iface, ctrl_end, ot, descriptors,
+					      &clock_entity_id);
 		if (ret != 0) {
 			return ret;
 		}
@@ -1548,14 +1910,68 @@ static int parse_ac_descriptors(struct uac2_host_data *const host_data,
 		return ret;
 	}
 
-	descriptors->clock_source = clk;
+	descriptors->uac2.clock_source = clk;
 	LOG_DBG("Clock Source ID=%u found", clk->bClockID);
 
 	return 0;
 }
 
+static int parse_ac_descriptors_uac1(struct uac_host_data *const host_data,
+				     const struct usb_if_descriptor *ctrl_iface,
+				     const void *ctrl_end,
+				     uint8_t terminal_link_id,
+				     struct uac_device_descriptors *descriptors)
+{
+	const struct uac1_input_terminal_descriptor *it;
+	const struct uac1_output_terminal_descriptor *ot;
+	uint16_t terminal_type;
+	int ret;
+
+	LOG_DBG("Tracing audio path from Terminal Link ID=%u", terminal_link_id);
+
+	it = find_entity_by_id(ctrl_iface, ctrl_end, terminal_link_id,
+			       UAC2_AC_DESCRIPTOR_INPUT_TERMINAL);
+
+	if (it != NULL) {
+		terminal_type = sys_le16_to_cpu(it->wTerminalType);
+		if (!is_usb_streaming_terminal(terminal_type)) {
+			LOG_ERR("IT ID=%u is not USB Streaming (Type=0x%04x)",
+				it->bTerminalID, terminal_type);
+			return -EINVAL;
+		}
+
+		ret = parse_playback_path_uac1(ctrl_iface, ctrl_end, it, descriptors);
+		if (ret != 0) {
+			return ret;
+		}
+	} else {
+		ot = find_entity_by_id(ctrl_iface, ctrl_end, terminal_link_id,
+				       UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL);
+		if (ot == NULL) {
+			LOG_ERR("Terminal ID=%u not found", terminal_link_id);
+			return -ENOENT;
+		}
+
+		terminal_type = sys_le16_to_cpu(ot->wTerminalType);
+		if (!is_usb_streaming_terminal(terminal_type)) {
+			LOG_ERR("OT ID=%u is not USB Streaming (Type=0x%04x)",
+				ot->bTerminalID, terminal_type);
+			return -EINVAL;
+		}
+
+		ret = parse_capture_path_uac1(ctrl_iface, ctrl_end, ot, descriptors);
+		if (ret != 0) {
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 /* Get AS General descriptor from AS interface */
-static const struct uac2_as_general_descriptor *
+//static const struct uac2_as_general_descriptor *
+/* TODO: this function returns void* */
+static void *
 get_as_general_descriptor(const void *const if_desc, const void *const as_end)
 {
 	const struct usb_desc_header *desc = usbh_desc_get_next(if_desc);
@@ -1573,8 +1989,8 @@ get_as_general_descriptor(const void *const if_desc, const void *const as_end)
 		}
 
 		cs_desc = (const void *)desc;
-		if (cs_desc->bDescriptorSubtype == AS_DESCRIPTOR_GENERAL) {
-			return (const struct uac2_as_general_descriptor *)desc;
+		if (cs_desc->bDescriptorSubtype == UAC2_AS_DESCRIPTOR_GENERAL) {
+			return desc;
 		}
 	}
 
@@ -1582,24 +1998,30 @@ get_as_general_descriptor(const void *const if_desc, const void *const as_end)
 }
 
 /* Determine stream direction and assign descriptors */
-static int assign_stream_by_terminal(struct uac2_host_data *const host_data,
+static int assign_stream_by_terminal(struct uac_host_data *const host_data,
 				     const void *ctrl_end,
 				     uint8_t terminal_link_id,
-				     struct uac2_stream_iface_info **stream_info,
-				     struct uac2_device_descriptors **descriptors)
+				     struct uac_stream_iface_info **stream_info,
+				     struct uac_device_descriptors **descriptors)
 {
-	const struct uac2_input_terminal_descriptor *it;
-	const struct uac2_output_terminal_descriptor *ot;
-	uint16_t terminal_type;
+	const void *it = NULL;
+	const void *ot = NULL;
 
 	/* Try Input Terminal first */
-	it = find_entity_by_id(host_data->current_ctrl_iface, ctrl_end,
-			       terminal_link_id, AC_DESCRIPTOR_INPUT_TERMINAL);
+	/* TODO: check if all the constants are the same for UAC1. */
+	it = find_entity_by_id(host_data->current_ctrl_iface, ctrl_end, terminal_link_id,
+			       UAC2_AC_DESCRIPTOR_INPUT_TERMINAL);
 
 	if (it != NULL) {
-		terminal_type = sys_le16_to_cpu(it->wTerminalType);
+		const uint16_t terminal_type = sys_le16_to_cpu(
+			is_uac2(host_data) ?
+			((const struct uac2_input_terminal_descriptor *)it)->wTerminalType :
+			((const struct uac1_input_terminal_descriptor *)it)->wTerminalType);
+		const uint8_t terminal_id = is_uac2(host_data) ?
+			((const struct uac2_input_terminal_descriptor *)it)->bTerminalID :
+			((const struct uac1_input_terminal_descriptor *)it)->bTerminalID;
 
-		if (!is_usb_streaming_terminal(terminal_type)) {
+		if (!is_usb_streaming_terminal(terminal_type)) { // TODO: for UAC1 check for speaker.
 			LOG_ERR("IT ID=%u is not USB Streaming (Type=0x%04x)",
 				terminal_link_id, terminal_type);
 			return -EINVAL;
@@ -1614,19 +2036,24 @@ static int assign_stream_by_terminal(struct uac2_host_data *const host_data,
 		*stream_info = &host_data->out_stream_iface;
 		*descriptors = &host_data->out_descriptors;
 
-		LOG_DBG("Found Playback stream: IT ID=%u, Type=0x%04x",
-			it->bTerminalID, terminal_type);
+		LOG_DBG("Found Playback stream: IT ID=%u, Type=0x%04x", terminal_id, terminal_type);
 		return 0;
 	}
 
 	/* Try Output Terminal */
-	ot = find_entity_by_id(host_data->current_ctrl_iface, ctrl_end,
-			       terminal_link_id, AC_DESCRIPTOR_OUTPUT_TERMINAL);
+	ot = find_entity_by_id(host_data->current_ctrl_iface, ctrl_end, terminal_link_id,
+			       UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL);
 
 	if (ot != NULL) {
-		terminal_type = sys_le16_to_cpu(ot->wTerminalType);
+		const uint16_t terminal_type = sys_le16_to_cpu(
+			is_uac2(host_data) ?
+			((const struct uac2_output_terminal_descriptor *)ot)->wTerminalType :
+			((const struct uac1_output_terminal_descriptor *)ot)->wTerminalType);
+		const uint8_t terminal_id = is_uac2(host_data) ?
+			((const struct uac2_output_terminal_descriptor *)ot)->bTerminalID :
+			((const struct uac1_output_terminal_descriptor *)ot)->bTerminalID;
 
-		if (!is_usb_streaming_terminal(terminal_type)) {
+		if (!is_usb_streaming_terminal(terminal_type)) { // TODO: for UAC1 check for microphone.
 			LOG_ERR("OT ID=%u is not USB Streaming (Type=0x%04x)",
 				terminal_link_id, terminal_type);
 			return -EINVAL;
@@ -1641,8 +2068,7 @@ static int assign_stream_by_terminal(struct uac2_host_data *const host_data,
 		*stream_info = &host_data->in_stream_iface;
 		*descriptors = &host_data->in_descriptors;
 
-		LOG_DBG("Found Capture stream: OT ID=%u, Type=0x%04x",
-			ot->bTerminalID, terminal_type);
+		LOG_DBG("Found Capture stream: OT ID=%u, Type=0x%04x", terminal_id, terminal_type);
 		return 0;
 	}
 
@@ -1650,8 +2076,8 @@ static int assign_stream_by_terminal(struct uac2_host_data *const host_data,
 	return -ENOENT;
 }
 
-static int get_control_capability(const struct uac2_feature_unit_descriptor *const fu,
-				  uint8_t channel, uint8_t ctrl_type)
+static int get_control_capability_uac2(const struct uac2_feature_unit_descriptor *const fu,
+				       uint8_t channel, uint8_t ctrl_type)
 {
 	const uint8_t *controls_ptr;
 	uint32_t controls;
@@ -1687,19 +2113,56 @@ static int get_control_capability(const struct uac2_feature_unit_descriptor *con
 	return (controls >> shift) & 0x3;
 }
 
+static int get_control_capability_uac1(const struct uac1_feature_unit_descriptor *const fu,
+				       uint8_t channel, uint8_t ctrl_type)
+{
+	const uint8_t *controls_ptr;
+	uint16_t controls;
+	uint8_t num_ch;
+
+	if (fu->bLength < 8) {
+		return -EINVAL;
+	}
+
+	if (fu->bControlSize != 1 && fu->bControlSize != 2) {
+		/*
+		 * Other control sizes are technically allowed by the standard, but are utterly
+		 * useless.
+		 */
+		LOG_ERR("Feature Unit bControlSize of %u is not supported.", fu->bControlSize);
+		return -EINVAL;
+	}
+
+	/*
+	 * Calculate number of channels:
+	 * bLength = 7 + (num_ch + 1) * bControlSize
+	 */
+	num_ch = ((fu->bLength - 7) / fu->bControlSize) - 1;
+
+	if (channel > num_ch) {
+		return -EINVAL;
+	}
+
+	controls_ptr = ((const uint8_t *)fu) + 7;
+	controls_ptr += channel * fu->bControlSize;
+	if (fu->bControlSize == 2) {
+		controls = sys_get_le16(controls_ptr);
+	} else {
+		controls = *controls_ptr;
+	}
+
+	return (bool)(controls & BIT(ctrl_type - 1));
+}
+
 /* Parse AudioStreaming descriptors */
-static int parse_as_descriptors(struct uac2_host_data *const host_data,
+static int parse_as_descriptors(struct uac_host_data *const host_data,
 				const struct usb_if_descriptor *if_desc,
 				const void *ctrl_end,
 				uint8_t *terminal_link_id,
-				struct uac2_stream_iface_info **stream_info,
-				struct uac2_device_descriptors **descriptors)
+				struct uac_stream_iface_info **stream_info,
+				struct uac_device_descriptors **descriptors)
 {
-	const struct uac2_format_type_common_descriptor *common_format;
-	const struct uac2_cs_as_iso_endpoint_descriptor *cs_ep;
-	const struct uac2_as_general_descriptor *as_header;
 	const struct uac2_format_type_i_descriptor *format;
-	const struct uac2_as_general_descriptor *header;
 	const struct usb_cs_desc_header *cs_desc;
 	const struct usb_ep_descriptor *ep;
 	const struct usb_desc_header *desc;
@@ -1715,13 +2178,28 @@ static int parse_as_descriptors(struct uac2_host_data *const host_data,
 	}
 
 	/* Get AS General Descriptor */
-	as_header = get_as_general_descriptor(if_desc, as_end);
-	if (as_header == NULL) {
-		LOG_ERR("No AS General Descriptor found");
-		return -EINVAL;
+	if (is_uac2(host_data)) {
+		const struct uac2_as_general_descriptor *as_header;
+
+		as_header = get_as_general_descriptor(if_desc, as_end);
+		if (unlikely(as_header == NULL)) {
+			LOG_ERR("No AS General Descriptor found");
+			return -EINVAL;
+		}
+
+		*terminal_link_id = as_header->bTerminalLink;
+	} else {
+		const struct uac1_as_general_descriptor *as_header;
+
+		as_header = get_as_general_descriptor(if_desc, as_end);
+		if (unlikely(as_header == NULL)) {
+			LOG_ERR("No AS General Descriptor found");
+			return -EINVAL;
+		}
+
+		*terminal_link_id = as_header->bTerminalLink;
 	}
 
-	*terminal_link_id = as_header->bTerminalLink;
 
 	/* Determine direction and assign stream slot */
 	ret = assign_stream_by_terminal(host_data, ctrl_end, *terminal_link_id,
@@ -1764,12 +2242,22 @@ static int parse_as_descriptors(struct uac2_host_data *const host_data,
 		}
 
 		if (desc->bDescriptorType == CS_ENDPOINT) {
-			cs_ep = (const void *)desc;
+			if (is_uac2(host_data)) {
+				const struct uac2_cs_as_iso_endpoint_descriptor *cs_ep;
+				cs_ep = (const void *)desc;
 
-			LOG_DBG("CS Endpoint: bmAttributes=0x%02x, bmControls=0x%02x",
-				cs_ep->bmAttributes, cs_ep->bmControls);
+				LOG_DBG("CS Endpoint: bmAttributes=0x%02x, bmControls=0x%02x",
+					cs_ep->bmAttributes, cs_ep->bmControls);
 
-			(*stream_info)->cs_ep = cs_ep;
+				(*stream_info)->uac2_cs_ep = cs_ep;
+			} else {
+				const struct uac1_cs_as_iso_endpoint_descriptor *cs_ep;
+				cs_ep = (const void *)desc;
+
+				LOG_DBG("CS Endpoint: bmAttributes=0x%02x", cs_ep->bmAttributes);
+
+				(*stream_info)->uac1_cs_ep = cs_ep;
+			}
 
 			continue;
 		}
@@ -1782,38 +2270,81 @@ static int parse_as_descriptors(struct uac2_host_data *const host_data,
 
 		cs_desc = (const void *)desc;
 
+		/* TODO: may be make this switch a separate function? */
 		switch (cs_desc->bDescriptorSubtype) {
-		case AS_DESCRIPTOR_GENERAL: {
-			header = (const void *)desc;
+		case UAC2_AS_DESCRIPTOR_GENERAL: {
+			if (is_uac2(host_data)) {
+				const struct uac2_as_general_descriptor *header =
+					(const void *)desc;
 
-			if (desc->bLength < sizeof(*header)) {
-				LOG_ERR("Invalid AS header descriptor length: %u", desc->bLength);
-				return -EINVAL;
+				if (unlikely(desc->bLength < sizeof(*header))) {
+					LOG_ERR("Invalid AS header descriptor length: %u",
+						desc->bLength);
+					return -EINVAL;
+				}
+
+				(*descriptors)->uac2.as_header = header;
+				LOG_DBG("Found AS Header: bTerminalLink=%u, Channels=%u",
+					header->bTerminalLink, header->bNrChannels);
+			} else {
+				const struct uac1_as_general_descriptor *header =
+					(const void *)desc;
+
+				if (unlikely(desc->bLength < sizeof(*header))) {
+					LOG_ERR("Invalid AS header descriptor length: %u",
+						desc->bLength);
+					return -EINVAL;
+				}
+
+				(*descriptors)->uac1.as_header = header;
+				LOG_DBG("Found AS Header: bTerminalLink=%u, wFormatTag=%u",
+					header->bTerminalLink, header->wFormatTag);
 			}
 
-			(*descriptors)->as_header = header;
-			LOG_DBG("Found AS Header: bTerminalLink=%u, Channels=%u",
-				header->bTerminalLink, header->bNrChannels);
 			break;
 		}
 
-		case AS_DESCRIPTOR_FORMAT_TYPE: {
-			common_format = (const void *)desc;
+		case UAC2_AS_DESCRIPTOR_FORMAT_TYPE: {
+			if (is_uac2(host_data)) {
+				const struct uac2_format_type_common_descriptor *common_format =
+					(const void *)desc;
 
-			if (desc->bLength < sizeof(*common_format)) {
-				LOG_ERR("Invalid format type descriptor length: %u", desc->bLength);
-				return -EINVAL;
+				if (unlikely(desc->bLength < sizeof(*common_format))) {
+					LOG_ERR("Invalid format type descriptor length: %u",
+						desc->bLength);
+					return -EINVAL;
+				}
+
+				(*descriptors)->uac2.format_type = common_format;
+
+				if (common_format->bFormatType == FORMAT_TYPE_I ||
+				    common_format->bFormatType == EXT_FORMAT_TYPE_I) {
+					format = (const void *)desc;
+
+					LOG_DBG("Found Format Type I: SubslotSize=%u, BitRes=%u",
+						format->bSubslotSize, format->bBitResolution);
+				}
+			} else {
+				const struct uac1_format_type_common_descriptor *common_format =
+					(const void *)desc;
+
+				if (unlikely(desc->bLength < sizeof(*common_format))) {
+					LOG_ERR("Invalid format type descriptor length: %u",
+						desc->bLength);
+					return -EINVAL;
+				}
+
+				(*descriptors)->uac1.format_type = common_format;
+
+				if (common_format->bFormatType == FORMAT_TYPE_I ||
+				    common_format->bFormatType == EXT_FORMAT_TYPE_I) {
+					format = (const void *)desc;
+
+					LOG_DBG("Found Format Type I: SubslotSize=%u, BitRes=%u",
+						format->bSubslotSize, format->bBitResolution);
+				}
 			}
 
-			(*descriptors)->format_type = common_format;
-
-			if (common_format->bFormatType == FORMAT_TYPE_I ||
-			    common_format->bFormatType == EXT_FORMAT_TYPE_I) {
-				format = (const void *)desc;
-
-				LOG_DBG("Found Format Type I: SubslotSize=%u, BitRes=%u",
-					format->bSubslotSize, format->bBitResolution);
-			}
 			break;
 		}
 
@@ -1828,7 +2359,7 @@ static int parse_as_descriptors(struct uac2_host_data *const host_data,
 }
 
 /* Parse AudioControl interface header */
-static int parse_ac_header(struct uac2_host_data *const host_data,
+static int parse_ac_header(struct uac_host_data *const host_data,
 			   const struct usb_if_descriptor *if_desc)
 {
 	const struct usb_desc_header *header;
@@ -1840,8 +2371,13 @@ static int parse_ac_header(struct uac2_host_data *const host_data,
 	}
 
 	/* Save AC header descriptor for later use */
-	host_data->in_descriptors.ac_header = (const void *)header;
-	host_data->out_descriptors.ac_header = (const void *)header;
+	if (is_uac2(host_data)) {
+		host_data->in_descriptors.uac2.ac_header = (const void *)header;
+		host_data->out_descriptors.uac2.ac_header = (const void *)header;
+	} else {
+		host_data->in_descriptors.uac1.ac_header = (const void *)header;
+		host_data->out_descriptors.uac1.ac_header = (const void *)header;
+	}
 
 	LOG_DBG("AudioControl interface %u parsed", if_desc->bInterfaceNumber);
 
@@ -1851,10 +2387,10 @@ static int parse_ac_header(struct uac2_host_data *const host_data,
 static int parse_descriptors(struct usbh_class_data *const c_data, uint8_t iface)
 {
 	const struct device *dev = c_data->priv;
-	struct uac2_host_data *const host_data = dev->data;
+	struct uac_host_data *const host_data = dev->data;
 	const struct usb_association_descriptor *iad_desc;
-	struct uac2_device_descriptors *descriptors = NULL;
-	struct uac2_stream_iface_info *stream_info = NULL;
+	struct uac_device_descriptors *descriptors = NULL;
+	struct uac_stream_iface_info *stream_info = NULL;
 	const struct usb_desc_header *desc_start;
 	const struct usb_if_descriptor *if_desc;
 	const struct usb_desc_header *header;
@@ -1938,6 +2474,7 @@ static int parse_descriptors(struct usbh_class_data *const c_data, uint8_t iface
 		ret = parse_as_descriptors(host_data, if_desc, ctrl_end,
 					   &terminal_link_id, &stream_info,
 					   &descriptors);
+
 		if (ret == -EEXIST) {
 			LOG_DBG("Skipping alt setting %u for interface %u "
 				"(stream already assigned)",
@@ -1953,10 +2490,18 @@ static int parse_descriptors(struct usbh_class_data *const c_data, uint8_t iface
 		}
 
 		/* Parse AudioControl descriptors */
-		ret = parse_ac_descriptors(host_data,
-					   host_data->current_ctrl_iface,
-					   ctrl_end, terminal_link_id,
-					   descriptors);
+		if (is_uac2(host_data)) {
+			ret = parse_ac_descriptors_uac2(host_data,
+							host_data->current_ctrl_iface,
+							ctrl_end, terminal_link_id,
+							descriptors);
+		} else {
+			ret = parse_ac_descriptors_uac1(host_data,
+							host_data->current_ctrl_iface,
+							ctrl_end, terminal_link_id,
+							descriptors);
+		}
+
 		if (ret != 0) {
 			LOG_ERR("Failed to parse AC descriptors for terminal %u: %d",
 				terminal_link_id, ret);
@@ -1983,9 +2528,9 @@ static int parse_descriptors(struct usbh_class_data *const c_data, uint8_t iface
 	return 0;
 }
 
-static void uac2_reset_session(struct uac2_host_data *host_data)
+static void uac2_reset_session(struct uac_host_data *host_data)
 {
-	size_t offset = offsetof(struct uac2_host_data, current_ctrl_iface);
+	size_t offset = offsetof(struct uac_host_data, current_ctrl_iface);
 
 	memset((uint8_t *)host_data + offset, 0, sizeof(*host_data) - offset);
 }
@@ -1993,7 +2538,7 @@ static void uac2_reset_session(struct uac2_host_data *host_data)
 static int configure_device(struct usbh_class_data *const c_data)
 {
 	const struct device *dev = c_data->priv;
-	struct uac2_host_data *const host_data = dev->data;
+	struct uac_host_data *const host_data = dev->data;
 	struct usb_device *const udev = host_data->udev;
 	const struct usb_if_descriptor *ctrl_iface;
 	int ret;
@@ -2034,7 +2579,7 @@ static int configure_device(struct usbh_class_data *const c_data)
 	return 0;
 }
 
-static int init_format(struct uac2_host_data *const host_data)
+static int init_format_uac2(struct uac_host_data *const host_data)
 {
 	const struct uac2_format_type_i_descriptor *in_format;
 	const struct uac2_format_type_i_descriptor *out_format;
@@ -2043,8 +2588,8 @@ static int init_format(struct uac2_host_data *const host_data)
 	uint32_t default_sample_rate;
 
 	if (host_data->in_stream_iface.iface != NULL) {
-		in_as_header = host_data->in_descriptors.as_header;
-		in_format = (const void *)host_data->in_descriptors.format_type;
+		in_as_header = host_data->in_descriptors.uac2.as_header;
+		in_format = (const void *)host_data->in_descriptors.uac2.format_type;
 
 		if (in_as_header == NULL || in_format == NULL) {
 			LOG_ERR("Missing Capture AS descriptors");
@@ -2052,10 +2597,10 @@ static int init_format(struct uac2_host_data *const host_data)
 		}
 
 		if (host_data->in_frequency_info.is_valid &&
-		    host_data->in_frequency_info.cur_frequency > 0) {
-			default_sample_rate = host_data->in_frequency_info.cur_frequency;
+		    host_data->in_frequency_info.cur > 0) {
+			default_sample_rate = host_data->in_frequency_info.cur;
 		} else if (host_data->in_frequency_info.is_valid) {
-			default_sample_rate = host_data->in_frequency_info.range.dMIN;
+			default_sample_rate = host_data->in_frequency_info.min;
 		} else {
 			LOG_ERR("Capture: No valid sample rate information");
 			return -EINVAL;
@@ -2073,8 +2618,8 @@ static int init_format(struct uac2_host_data *const host_data)
 	}
 
 	if (host_data->out_stream_iface.iface != NULL) {
-		out_as_header = host_data->out_descriptors.as_header;
-		out_format = (const void *)host_data->out_descriptors.format_type;
+		out_as_header = host_data->out_descriptors.uac2.as_header;
+		out_format = (const void *)host_data->out_descriptors.uac2.format_type;
 
 		if (out_as_header == NULL || out_format == NULL) {
 			LOG_ERR("Missing Playback AS descriptors");
@@ -2082,10 +2627,10 @@ static int init_format(struct uac2_host_data *const host_data)
 		}
 
 		if (host_data->out_frequency_info.is_valid &&
-		    host_data->out_frequency_info.cur_frequency > 0) {
-			default_sample_rate = host_data->out_frequency_info.cur_frequency;
+		    host_data->out_frequency_info.cur > 0) {
+			default_sample_rate = host_data->out_frequency_info.cur;
 		} else if (host_data->out_frequency_info.is_valid) {
-			default_sample_rate = host_data->out_frequency_info.range.dMIN;
+			default_sample_rate = host_data->out_frequency_info.min;
 		} else {
 			LOG_ERR("Playback: No valid sample rate information");
 			return -EINVAL;
@@ -2095,6 +2640,77 @@ static int init_format(struct uac2_host_data *const host_data)
 		host_data->current_out_format.channels = out_as_header->bNrChannels;
 		host_data->current_out_format.bit_resolution = out_format->bBitResolution;
 		host_data->current_out_format.subslot_size = out_format->bSubslotSize;
+
+		LOG_INF("Playback format: %u Hz, %u ch, %u bits",
+			host_data->current_out_format.sample_rate,
+			host_data->current_out_format.channels,
+			host_data->current_out_format.bit_resolution);
+	}
+
+	return 0;
+}
+
+static int init_format_uac1(struct uac_host_data *const host_data)
+{
+	const struct uac1_format_type_i_descriptor *in_format;
+	const struct uac1_format_type_i_descriptor *out_format;
+	const struct uac1_as_general_descriptor *in_as_header;
+	const struct uac1_as_general_descriptor *out_as_header;
+	uint32_t default_sample_rate;
+
+	if (host_data->in_stream_iface.iface != NULL) {
+		in_as_header = host_data->in_descriptors.uac1.as_header;
+		in_format = (const void *)host_data->in_descriptors.uac1.format_type;
+
+		if (in_as_header == NULL || in_format == NULL) {
+			LOG_ERR("Missing Capture AS descriptors");
+			return -EINVAL;
+		}
+
+		if (host_data->in_frequency_info.is_valid &&
+		    host_data->in_frequency_info.cur > 0) {
+			default_sample_rate = host_data->in_frequency_info.cur;
+		} else if (host_data->in_frequency_info.is_valid) {
+			default_sample_rate = host_data->in_frequency_info.min;
+		} else {
+			LOG_ERR("Capture: No valid sample rate information");
+			return -EINVAL;
+		}
+
+		host_data->current_in_format.sample_rate = default_sample_rate;
+		host_data->current_in_format.channels = in_format->bNrChannels;
+		host_data->current_in_format.bit_resolution = in_format->bBitResolution;
+		host_data->current_in_format.subslot_size = in_format->bSubframeSize;
+
+		LOG_INF("Capture format: %u Hz, %u ch, %u bits",
+			host_data->current_in_format.sample_rate,
+			host_data->current_in_format.channels,
+			host_data->current_in_format.bit_resolution);
+	}
+
+	if (host_data->out_stream_iface.iface != NULL) {
+		out_as_header = host_data->out_descriptors.uac1.as_header;
+		out_format = (const void *)host_data->out_descriptors.uac1.format_type;
+
+		if (out_as_header == NULL || out_format == NULL) {
+			LOG_ERR("Missing Playback AS descriptors");
+			return -EINVAL;
+		}
+
+		if (host_data->out_frequency_info.is_valid &&
+		    host_data->out_frequency_info.cur > 0) {
+			default_sample_rate = host_data->out_frequency_info.cur;
+		} else if (host_data->out_frequency_info.is_valid) {
+			default_sample_rate = host_data->out_frequency_info.min;
+		} else {
+			LOG_ERR("Playback: No valid sample rate information");
+			return -EINVAL;
+		}
+
+		host_data->current_out_format.sample_rate = default_sample_rate;
+		host_data->current_out_format.channels = out_format->bNrChannels;
+		host_data->current_out_format.bit_resolution = out_format->bBitResolution;
+		host_data->current_out_format.subslot_size = out_format->bSubframeSize;
 
 		LOG_INF("Playback format: %u Hz, %u ch, %u bits",
 			host_data->current_out_format.sample_rate,
@@ -2121,7 +2737,7 @@ static uint32_t calculate_transfers_per_second(uint8_t bInterval,
 	return 1000 / interval;
 }
 
-static uint32_t try_optimize_hs_interval(struct uac2_host_data *host_data,
+static uint32_t try_optimize_hs_interval(struct uac_host_data *host_data,
 					 uint32_t sample_rate,
 					 uint8_t channels,
 					 uint8_t bytes_per_sample)
@@ -2155,7 +2771,7 @@ static uint32_t try_optimize_hs_interval(struct uac2_host_data *host_data,
 	return 0;
 }
 
-static void calculate_out_timing(struct uac2_host_data *host_data)
+static void calculate_out_timing(struct uac_host_data *host_data)
 {
 	uint8_t bytes_per_sample = host_data->current_out_format.subslot_size;
 	uint32_t sample_rate = host_data->current_out_format.sample_rate;
@@ -2169,7 +2785,7 @@ static void calculate_out_timing(struct uac2_host_data *host_data)
 
 	speed = host_data->udev->speed;
 
-	host_data->out_stream_iface.ep_interval = 
+	host_data->out_stream_iface.ep_interval =
 		(1U << (host_data->out_stream_iface.ep->bInterval - 1)) *
 		(speed == USB_SPEED_SPEED_HS ? 1U : 8U);
 
@@ -2213,7 +2829,7 @@ static void calculate_out_timing(struct uac2_host_data *host_data)
 	t->toggle_counter = 0;
 }
 
-static uint32_t get_out_sample_count(struct uac2_host_data *host_data)
+static uint32_t get_out_sample_count(struct uac_host_data *host_data)
 {
 	struct uac2_transfer_timing *t = &host_data->out_timing;
 	uint32_t samples;
@@ -2267,7 +2883,7 @@ static uint32_t get_out_sample_count(struct uac2_host_data *host_data)
 static int audio_iso_in_req_cb(struct usb_device *const dev,
 			       struct uhc_transfer *const xfer)
 {
-	struct uac2_host_data *const host_data = (void *)xfer->priv;
+	struct uac_host_data *const host_data = (void *)xfer->priv;
 	struct usb_device *const udev = host_data->udev;
 	struct net_buf *buf = xfer->buf;
 	struct net_buf *new_buf;
@@ -2330,7 +2946,7 @@ cleanup:
 static int audio_iso_out_req_cb(struct usb_device *const dev,
 				struct uhc_transfer *const xfer)
 {
-	struct uac2_host_data *const host_data = (void *)xfer->priv;
+	struct uac_host_data *const host_data = (void *)xfer->priv;
 	struct usb_device *const udev = host_data->udev;
 	struct net_buf *buf = xfer->buf;
 	struct net_buf *new_buf;
@@ -2392,7 +3008,7 @@ cleanup:
 	return 0;
 }
 
-static int start_streaming_in(struct uac2_host_data *const host_data)
+static int start_streaming_in(struct uac_host_data *const host_data)
 {
 	const struct usb_if_descriptor *stream_iface = host_data->in_stream_iface.iface;
 	const struct usb_ep_descriptor *ep = host_data->in_stream_iface.ep;
@@ -2487,7 +3103,7 @@ cleanup_on_error:
 	return ret;
 }
 
-static void cleanup_in_transfers(struct uac2_host_data *const host_data)
+static void cleanup_in_transfers(struct uac_host_data *const host_data)
 {
 	for (uint8_t i = 0; i < host_data->in_transfer_count; i++) {
 		if (host_data->audio_in_transfer[i] == NULL) {
@@ -2509,7 +3125,7 @@ static void cleanup_in_transfers(struct uac2_host_data *const host_data)
 	host_data->in_transfer_count = 0;
 }
 
-static int stop_streaming_in(struct uac2_host_data *const host_data)
+static int stop_streaming_in(struct uac_host_data *const host_data)
 {
 	const struct usb_if_descriptor *stream_iface = host_data->in_stream_iface.iface;
 	int ret;
@@ -2532,7 +3148,7 @@ static int stop_streaming_in(struct uac2_host_data *const host_data)
 	return 0;
 }
 
-static int start_streaming_out(struct uac2_host_data *const host_data)
+static int start_streaming_out(struct uac_host_data *const host_data)
 {
 	const struct usb_if_descriptor *stream_iface = host_data->out_stream_iface.iface;
 	const struct usb_ep_descriptor *ep = host_data->out_stream_iface.ep;
@@ -2646,7 +3262,7 @@ cleanup_on_error:
 	return ret;
 }
 
-static void cleanup_out_transfers(struct uac2_host_data *const host_data)
+static void cleanup_out_transfers(struct uac_host_data *const host_data)
 {
 	for (uint8_t i = 0; i < host_data->out_transfer_count; i++) {
 		if (host_data->audio_out_transfer[i] == NULL) {
@@ -2669,7 +3285,7 @@ static void cleanup_out_transfers(struct uac2_host_data *const host_data)
 	memset(&host_data->out_timing, 0, sizeof(host_data->out_timing));
 }
 
-static int stop_streaming_out(struct uac2_host_data *const host_data)
+static int stop_streaming_out(struct uac_host_data *const host_data)
 {
 	const struct usb_if_descriptor *stream_iface = host_data->out_stream_iface.iface;
 	int ret;
@@ -2691,54 +3307,20 @@ static int stop_streaming_out(struct uac2_host_data *const host_data)
 	return 0;
 }
 
-static int usbh_uac2_control_request(struct uac2_host_data *host_data,
-				      enum usbh_uac2_stream_dir stream_dir,
-				      const struct uac2_ctrl_mapping *mapping,
-				      uint8_t channel,
-				      uint8_t request,
-				      bool is_get,
-				      void *data,
-				      uint16_t size)
+/*
+ * Extract control capability from bmControls field.
+ * Each control uses 2 bits (USB Audio 2.0 spec):
+ *   0b00 = Not present
+ *   0b01 = Read-only (Host readable)
+ *   0b10 = NOT ALLOWED (reserved/invalid)
+ *   0b11 = Read/Write (Host programmable)
+ * TODO: write that negative return is an error.
+ */
+static int extract_control_capability_uac2(const struct uac2_ctrl_mapping *mapping,
+					   const void *entity, uint8_t channel)
 {
-	const void *entity;
-	struct net_buf *buf;
-	uint8_t bmRequestType;
-	uint16_t wValue;
-	uint16_t wIndex;
-	uint8_t capability;
-	uint8_t entity_id;
-	int ret;
-
-	if (data == NULL || size == 0 || mapping == NULL) {
-		return -EINVAL;
-	}
-
-	/* Find entity in audio path using unit_subtype from mapping */
-	entity = find_entity_in_path(host_data, stream_dir, mapping->unit_subtype);
-	if (entity == NULL) {
-		LOG_ERR("No entity (subtype=0x%02x) in %s stream",
-			mapping->unit_subtype,
-			stream_dir == USBH_CAPTURE ? "Capture" : "Playback");
-		return -ENOTSUP;
-	}
-
-	/* Get entity ID based on unit_subtype */
-	entity_id = get_entity_id(entity, mapping->unit_subtype);
-	if (entity_id == 0) {
-		LOG_ERR("Invalid entity ID for subtype 0x%02x", mapping->unit_subtype);
-		return -EINVAL;
-	}
-
-	/*
-	 * Extract control capability from bmControls field.
-	 * Each control uses 2 bits (USB Audio 2.0 spec):
-	 *   0b00 = Not present
-	 *   0b01 = Read-only (Host readable)
-	 *   0b10 = NOT ALLOWED (reserved/invalid)
-	 *   0b11 = Read/Write (Host programmable)
-	 */
 	switch (mapping->unit_subtype) {
-	case AC_DESCRIPTOR_CLOCK_SOURCE: {
+	case UAC2_AC_DESCRIPTOR_CLOCK_SOURCE: {
 		const struct uac2_clock_source_descriptor *clk = entity;
 		uint8_t shift;
 
@@ -2754,11 +3336,10 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 			LOG_ERR("Unknown Clock Source control: 0x%02x", mapping->ctrl_selector);
 			return -EINVAL;
 		}
-		capability = (clk->bmControls >> shift) & 0x3;
-		break;
+		return (clk->bmControls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_CLOCK_SELECTOR: {
+	case UAC2_AC_DESCRIPTOR_CLOCK_SELECTOR: {
 		const struct uac2_clock_selector_descriptor *cx = entity;
 		const uint8_t *bmControls_ptr;
 
@@ -2772,15 +3353,14 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 		bmControls_ptr += cx->bNrInPins;
 
 		if (mapping->ctrl_selector == CX_CLOCK_SELECTOR_CONTROL) {
-			capability = (*bmControls_ptr) & 0x3;
+			return (*bmControls_ptr) & 0x3;
 		} else {
 			LOG_ERR("Unknown Clock Selector control: 0x%02x", mapping->ctrl_selector);
 			return -EINVAL;
 		}
-		break;
 	}
 
-	case AC_DESCRIPTOR_CLOCK_MULTIPLIER: {
+	case UAC2_AC_DESCRIPTOR_CLOCK_MULTIPLIER: {
 		const struct uac2_clock_multiplier_descriptor *cm = entity;
 		uint8_t shift;
 
@@ -2796,11 +3376,10 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 				mapping->ctrl_selector);
 			return -EINVAL;
 		}
-		capability = (cm->bmControls >> shift) & 0x3;
-		break;
+		return (cm->bmControls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_INPUT_TERMINAL: {
+	case UAC2_AC_DESCRIPTOR_INPUT_TERMINAL: {
 		const struct uac2_input_terminal_descriptor *it = entity;
 		uint16_t bmControls = sys_le16_to_cpu(it->bmControls);
 		uint8_t shift;
@@ -2832,11 +3411,10 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 				mapping->ctrl_selector);
 			return -EINVAL;
 		}
-		capability = (bmControls >> shift) & 0x3;
-		break;
+		return (bmControls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_OUTPUT_TERMINAL: {
+	case UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL: {
 		const struct uac2_output_terminal_descriptor *ot = entity;
 		uint16_t bmControls = sys_le16_to_cpu(ot->bmControls);
 		uint8_t shift;
@@ -2868,19 +3446,17 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 				mapping->ctrl_selector);
 			return -EINVAL;
 		}
-		capability = (bmControls >> shift) & 0x3;
-		break;
+		return (bmControls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_MIXER_UNIT: {
+	case UAC2_AC_DESCRIPTOR_MIXER_UNIT: {
 		/* TODO: Implement Mixer Unit control capability check */
 		/* Mixer Unit has variable length bmControls field */
 		LOG_WRN("Mixer Unit control capability check not implemented");
-		capability = 0x3;
-		break;
+		return 0x3;
 	}
 
-	case AC_DESCRIPTOR_SELECTOR_UNIT: {
+	case UAC2_AC_DESCRIPTOR_SELECTOR_UNIT: {
 		const struct uac2_selector_unit_descriptor *su = entity;
 		const uint8_t *bmControls_ptr;
 
@@ -2895,20 +3471,17 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 
 		switch (mapping->ctrl_selector) {
 		case SU_SELECTOR_CONTROL:
-			capability = (*bmControls_ptr) & 0x3;
-			break;
+			return (*bmControls_ptr) & 0x3;
 		case SU_LATENCY_CONTROL:
-			capability = ((*bmControls_ptr) >> 2) & 0x3;
-			break;
+			return ((*bmControls_ptr) >> 2) & 0x3;
 		default:
 			LOG_ERR("Unknown Selector Unit control: 0x%02x",
 				mapping->ctrl_selector);
 			return -EINVAL;
 		}
-		break;
 	}
 
-	case AC_DESCRIPTOR_FEATURE_UNIT: {
+	case UAC2_AC_DESCRIPTOR_FEATURE_UNIT: {
 		const struct uac2_feature_unit_descriptor *fu = entity;
 		const uint8_t *controls_ptr;
 		uint32_t controls;
@@ -2943,11 +3516,10 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 		}
 
 		shift = (mapping->ctrl_selector - FU_MUTE_CONTROL) * 2;
-		capability = (controls >> shift) & 0x3;
-		break;
+		return (controls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_EFFECT_UNIT: {
+	case UAC2_AC_DESCRIPTOR_EFFECT_UNIT: {
 		const struct uac2_effect_unit_descriptor *eu = entity;
 		const uint8_t *bmControls_ptr;
 		uint32_t bmControls;
@@ -3109,16 +3681,13 @@ static int usbh_uac2_control_request(struct uac2_host_data *host_data,
 
 		default:
 			LOG_WRN("Unknown effect type: 0x%04x", effect_type);
-			capability = 0x3;  /* Assume read-write */
-			goto skip_capability_extract;
+			return 0x3;  /* Assume read-write */
 		}
 
-		capability = (bmControls >> shift) & 0x3;
-skip_capability_extract:
-		break;
+		return (bmControls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_PROCESSING_UNIT: {
+	case UAC2_AC_DESCRIPTOR_PROCESSING_UNIT: {
 		const struct uac2_processing_unit_descriptor *pu = entity;
 		const uint8_t *bmControls_ptr;
 		uint32_t bmControls;
@@ -3221,16 +3790,13 @@ skip_capability_extract:
 
 		default:
 			LOG_WRN("Unknown process type: 0x%04x", process_type);
-			capability = 0x3;  /* Assume read-write */
-			goto skip_pu_capability;
+			return 0x3;  /* Assume read-write */
 		}
 
-		capability = (bmControls >> shift) & 0x3;
-skip_pu_capability:
-		break;
+		return (bmControls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_EXTENSION_UNIT: {
+	case UAC2_AC_DESCRIPTOR_EXTENSION_UNIT: {
 		const struct uac2_extension_unit_descriptor *xu = entity;
 		const uint8_t *bmControls_ptr;
 		uint32_t bmControls;
@@ -3269,35 +3835,152 @@ skip_pu_capability:
 			return -EINVAL;
 		}
 
-		capability = (bmControls >> shift) & 0x3;
-		break;
+		return (bmControls >> shift) & 0x3;
 	}
 
-	case AC_DESCRIPTOR_SAMPLE_RATE_CONVERTER: {
+	case UAC2_AC_DESCRIPTOR_SAMPLE_RATE_CONVERTER: {
 		/* TODO: Implement Sample Rate Converter control capability check */
 		LOG_WRN("Sample Rate Converter control capability check not implemented");
-		capability = 0x3;
-		break;
+		return 0x3;
 	}
 
 	default:
 		LOG_ERR("Unknown unit subtype: 0x%02x", mapping->unit_subtype);
 		return -EINVAL;
 	}
+}
 
-	/* Check if control is present (capability != 0b00) */
-	if (capability == 0x0) {
-		LOG_DBG("Control 0x%02x not present on unit 0x%02x channel %u",
-			mapping->ctrl_selector, mapping->unit_subtype, channel);
-		return -ENOTSUP;
+/*
+ * Extract control capability from bmControls field.
+ * Each control uses 2 bits (USB Audio 2.0 spec):
+ *   0b00 = Not present
+ *   0b01 = Read-only (Host readable)
+ *   0b10 = NOT ALLOWED (reserved/invalid)
+ *   0b11 = Read/Write (Host programmable)
+ * TODO: write that negative return is an error.
+ */
+static int extract_control_capability_uac1(const struct uac2_ctrl_mapping *mapping,
+					   const void *entity, uint8_t channel)
+{
+	switch (mapping->unit_subtype) {
+	case UAC1_AC_DESCRIPTOR_INPUT_TERMINAL: {
+		if (mapping->ctrl_selector == TE_COPY_PROTECT_CONTROL) {
+			return 0b11; /* We can't know unless we try. */
+		} else {
+			return -EINVAL;
+		}
 	}
 
-	/* For SET operations, verify control is programmable (capability == 0b11) */
-	if (!is_get && capability != 0x3) {
-		LOG_ERR("Control 0x%02x is read-only (cap=0x%x)",
-			mapping->ctrl_selector, capability);
-		return -EACCES;
+	case UAC1_AC_DESCRIPTOR_OUTPUT_TERMINAL: {
+		if (mapping->ctrl_selector == TE_COPY_PROTECT_CONTROL) {
+			return 0b11; /* We can't know unless we try. */
+		} else {
+			return -EINVAL;
+		}
 	}
+
+	case UAC1_AC_DESCRIPTOR_MIXER_UNIT: {
+		/* TODO: Implement Mixer Unit control capability check */
+		/* Mixer Unit has variable length bmControls field */
+		LOG_WRN("Mixer Unit control capability check not implemented");
+		return 0x3;
+	}
+
+	case UAC1_AC_DESCRIPTOR_SELECTOR_UNIT: {
+		if (mapping->ctrl_selector == SU_SELECTOR_CONTROL) {
+			return 0b11; /* We can't know unless we try. */
+		} else {
+			return -EINVAL;
+		}
+	}
+
+	case UAC1_AC_DESCRIPTOR_FEATURE_UNIT: {
+		return get_control_capability_uac1(entity, channel, mapping->ctrl_selector) ?
+			0b11 :
+			0b00;
+	}
+
+	case UAC1_AC_DESCRIPTOR_PROCESSING_UNIT: {
+		return -ENOTSUP; /* TODO: implement it */
+	}
+
+	case UAC1_AC_DESCRIPTOR_EXTENSION_UNIT: {
+		if (mapping->ctrl_selector == XU_ENABLE_CONTROL) {
+			return 0b11; /* We can't know unless we try. */
+		} else {
+			return -EINVAL;
+		}
+	}
+
+	default:
+		LOG_ERR("Unknown unit subtype: 0x%02x", mapping->unit_subtype);
+		return -EINVAL;
+	}
+}
+
+static int usbh_uac2_control_request(struct uac_host_data *host_data,
+				      enum usbh_uac2_stream_dir stream_dir,
+				      const struct uac2_ctrl_mapping *mapping,
+				      uint8_t channel,
+				      uint8_t request,
+				      bool is_get,
+				      void *data,
+				      uint16_t size)
+{
+	const void *entity;
+	struct net_buf *buf;
+	uint8_t bmRequestType;
+	uint16_t wValue;
+	uint16_t wIndex;
+	uint8_t capability;
+	uint8_t entity_id;
+	int ret;
+
+	if (data == NULL || size == 0 || mapping == NULL) {
+		return -EINVAL;
+	}
+
+	/*
+	 * Look for the entity and check for its capability only if the control request is not
+	 * addressed to an endpoint.
+	 */
+	if ((mapping->flags & UAC_CTRL_EP) == 0) {
+		/* Find entity in audio path using unit_subtype from mapping */
+		entity = find_entity_in_path(host_data, stream_dir, mapping->unit_subtype);
+		if (entity == NULL) {
+			LOG_ERR("No entity (subtype=0x%02x) in %s stream",
+				mapping->unit_subtype,
+				stream_dir == USBH_CAPTURE ? "Capture" : "Playback");
+			return -ENOTSUP;
+		}
+
+		/* Get entity ID based on unit_subtype */
+		entity_id = get_entity_id_uac2(entity, mapping->unit_subtype);
+		if (entity_id == 0) {
+			LOG_ERR("Invalid entity ID for subtype 0x%02x", mapping->unit_subtype);
+			return -EINVAL;
+		}
+
+		if (is_uac2(host_data)) {
+			capability = extract_control_capability_uac2(mapping, entity, channel);
+		} else {
+			capability = extract_control_capability_uac1(mapping, entity, channel);
+		}
+
+		/* Check if control is present (capability != 0b00) */
+		if (capability == 0x0 || capability < 0) {
+			LOG_DBG("Control 0x%02x not present on unit 0x%02x channel %u",
+				mapping->ctrl_selector, mapping->unit_subtype, channel);
+			return -ENOTSUP;
+		}
+
+		/* For SET operations, verify control is programmable (capability == 0b11) */
+		if (!is_get && capability != 0x3) {
+			LOG_ERR("Control 0x%02x is read-only (cap=0x%x)",
+				mapping->ctrl_selector, capability);
+			return -EACCES;
+		}
+	} // TODO: there is bmAttributes for sampling frequency control.
 
 	/* Allocate transfer buffer */
 	buf = usbh_xfer_buf_alloc(host_data->udev, size);
@@ -3309,11 +3992,15 @@ skip_pu_capability:
 	if (is_get) {
 		bmRequestType = USB_REQTYPE_DIR_TO_HOST << 7 |
 				USB_REQTYPE_TYPE_CLASS << 5 |
-				USB_REQTYPE_RECIPIENT_INTERFACE;
+				((mapping->flags & UAC_CTRL_EP) ?
+				USB_REQTYPE_RECIPIENT_ENDPOINT :
+				USB_REQTYPE_RECIPIENT_INTERFACE);
 	} else {
 		bmRequestType = USB_REQTYPE_DIR_TO_DEVICE << 7 |
 				USB_REQTYPE_TYPE_CLASS << 5 |
-				USB_REQTYPE_RECIPIENT_INTERFACE;
+				((mapping->flags & UAC_CTRL_EP) ?
+				USB_REQTYPE_RECIPIENT_ENDPOINT :
+				USB_REQTYPE_RECIPIENT_INTERFACE);
 
 		/* Copy data to buffer for SET operations */
 		memcpy(net_buf_add(buf, size), data, size);
@@ -3321,7 +4008,15 @@ skip_pu_capability:
 
 	/* Build request parameters (USB Audio 2.0 spec 5.2.1) */
 	wValue = (mapping->ctrl_selector << 8) | channel;
-	wIndex = (entity_id << 8) | host_data->current_ctrl_iface->bInterfaceNumber;
+	if (mapping->flags & UAC_CTRL_EP) {
+		if (stream_dir == USBH_CAPTURE) {
+			wIndex = host_data->in_stream_iface.ep->bEndpointAddress;
+		} else {
+			wIndex = host_data->out_stream_iface.ep->bEndpointAddress;
+		}
+	} else {
+		wIndex = (entity_id << 8) | host_data->current_ctrl_iface->bInterfaceNumber;
+	}
 
 	LOG_DBG("Control: CID=0x%08x %s %s ch=%u sel=0x%02x req=0x%02x entity=%u cap=0x%x",
 		mapping->cid,
@@ -3348,10 +4043,10 @@ skip_pu_capability:
 	return ret;
 }
 
-static int ctrl_get_value(struct uac2_host_data *host_data,
-			  enum usbh_uac2_stream_dir dir,
-			  uint8_t channel,
-			  struct uac2_control *ctrl)
+static int ctrl_get_value_uac2(struct uac_host_data *host_data,
+			       enum usbh_uac2_stream_dir dir,
+			       uint8_t channel,
+			       struct uac2_control *ctrl)
 {
 	uint8_t buf_layout1[sizeof(struct uac2_layout1_cur)];
 	uint8_t buf_layout2[sizeof(struct uac2_layout2_cur)];
@@ -3362,7 +4057,7 @@ static int ctrl_get_value(struct uac2_host_data *host_data,
 	int ret;
 
 	/* Find control mapping by CID */
-	mapping = find_ctrl_mapping_by_cid(ctrl->id);
+	mapping = find_ctrl_mapping(ctrl->id, UAC_CTRL_UAC2);
 	if (mapping == NULL) {
 		LOG_ERR("Control ID 0x%08x not found", ctrl->id);
 		return -ENOTSUP;
@@ -3408,7 +4103,7 @@ static int ctrl_get_value(struct uac2_host_data *host_data,
 	case UAC2_PARAM_BLOCK_LAYOUT_2: {
 		struct uac2_layout2_cur *cur = data;
 
-		if (mapping->is_signed) {
+		if (mapping->flags & UAC_CTRL_SIGNED) {
 			ctrl->val16 = (int16_t)sys_le16_to_cpu(cur->wCUR);
 			LOG_DBG("GET CID=0x%08x: val16=%d", ctrl->id, ctrl->val16);
 		} else {
@@ -3438,10 +4133,81 @@ exit:
 	return ret;
 }
 
-static int ctrl_set_value(struct uac2_host_data *host_data,
-			  enum usbh_uac2_stream_dir dir,
-			  uint8_t channel,
-			  struct uac2_control *ctrl)
+static int layout_size(uint8_t layout, uint16_t *size_out)
+{
+	switch (layout) {
+	case UAC2_PARAM_BLOCK_LAYOUT_1:
+		*size_out = 1U;
+		return 0;
+	case UAC2_PARAM_BLOCK_LAYOUT_2:
+		*size_out = 2U;
+		return 0;
+	case UAC2_PARAM_BLOCK_LAYOUT_3:
+		*size_out = 4U;
+		return 0;
+	case UAC1_PARAM_LAYOUT_3BYTES:
+		*size_out = 3U;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int ctrl_get_value_uac1(struct uac_host_data *host_data,
+			       enum usbh_uac2_stream_dir dir,
+			       uint8_t channel,
+			       struct uac2_control *ctrl)
+{
+	uint8_t buf[4U] = { 0U };
+	const struct uac2_ctrl_mapping *mapping;
+	uint16_t size;
+	int ret;
+
+	mapping = find_ctrl_mapping(ctrl->id, UAC_CTRL_UAC1);
+	if (unlikely(mapping == NULL)) {
+		LOG_ERR("Control ID 0x%08x not found", ctrl->id);
+		return -ENOTSUP;
+	}
+
+	ret = layout_size(mapping->layout, &size);
+	if (unlikely(ret != 0)) {
+		LOG_ERR("Invalid layout %u for CID 0x%08x", mapping->layout, ctrl->id);
+		return ret;
+	}
+
+	ret = usbh_uac2_control_request(host_data, dir, mapping, channel,
+					GET_CUR, true, buf, size);
+	if (unlikely(ret != 0)) {
+		LOG_ERR("Failed to get control 0x%08x: %d", ctrl->id, ret);
+		return ret;
+	}
+
+	switch (mapping->layout) {
+	case UAC2_PARAM_BLOCK_LAYOUT_1:
+		ctrl->uval8 = buf[0];
+		LOG_DBG("GET CID=0x%08x: uval8=0x%02x", ctrl->id, ctrl->uval8);
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_2:
+		ctrl->uval16 = sys_get_le16(buf);
+		LOG_DBG("GET CID=0x%08x: uval16=0x%02x", ctrl->id, ctrl->uval16);
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_3:
+	case UAC1_PARAM_LAYOUT_3BYTES:
+		ctrl->uval32 = sys_get_le32(buf);
+		LOG_DBG("GET CID=0x%08x: uval32=0x%02x", ctrl->id, ctrl->uval32);
+		break;
+	default:
+		LOG_ERR("Unexpected layout %u", mapping->layout);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int ctrl_set_value_uac2(struct uac_host_data *host_data,
+			       enum usbh_uac2_stream_dir dir,
+			       uint8_t channel,
+			       struct uac2_control *ctrl)
 {
 	uint8_t buf_layout1[sizeof(struct uac2_layout1_cur)];
 	uint8_t buf_layout2[sizeof(struct uac2_layout2_cur)];
@@ -3451,7 +4217,7 @@ static int ctrl_set_value(struct uac2_host_data *host_data,
 	void *data;
 	int ret;
 
-	mapping = find_ctrl_mapping_by_cid(ctrl->id);
+	mapping = find_ctrl_mapping(ctrl->id, UAC_CTRL_UAC2);
 	if (mapping == NULL) {
 		LOG_ERR("Control ID 0x%08x not found", ctrl->id);
 		return -ENOTSUP;
@@ -3471,7 +4237,7 @@ static int ctrl_set_value(struct uac2_host_data *host_data,
 	case UAC2_PARAM_BLOCK_LAYOUT_2: {
 		struct uac2_layout2_cur *cur = (struct uac2_layout2_cur *)buf_layout2;
 
-		if (mapping->is_signed) {
+		if (mapping->flags & UAC_CTRL_SIGNED) {
 			cur->wCUR = sys_cpu_to_le16((uint16_t)ctrl->val16);
 			LOG_DBG("SET CID=0x%08x: val16=%d", ctrl->id, ctrl->val16);
 		} else {
@@ -3499,7 +4265,7 @@ static int ctrl_set_value(struct uac2_host_data *host_data,
 	}
 
 	ret = usbh_uac2_control_request(host_data, dir, mapping, channel,
-					CUR, false, data, size);
+					CUR, false, data,size);
 	if (ret != 0) {
 		goto exit;
 	}
@@ -3541,10 +4307,94 @@ exit:
 	return ret;
 }
 
-static int ctrl_query_range(struct uac2_host_data *host_data,
-			    enum usbh_uac2_stream_dir dir,
-			    uint8_t channel,
-			    struct uac2_ctrl_query *query)
+static int ctrl_set_value_uac1(struct uac_host_data *host_data,
+			       enum usbh_uac2_stream_dir dir,
+			       uint8_t channel,
+			       struct uac2_control *ctrl)
+{
+	uint8_t buf[4U] = { 0U };
+	const struct uac2_ctrl_mapping *mapping;
+	uint16_t size;
+	int ret;
+
+	mapping = find_ctrl_mapping(ctrl->id, UAC_CTRL_UAC1);
+	if (unlikely(mapping == NULL)) {
+		LOG_ERR("Control ID 0x%08x not found", ctrl->id);
+		return -ENOTSUP;
+	}
+
+	switch (mapping->layout) {
+	case UAC2_PARAM_BLOCK_LAYOUT_1:
+		buf[0] = ctrl->uval8;
+		size = 1U;
+		LOG_DBG("SET CID=0x%08x: uval8=0x%02x", ctrl->id, ctrl->uval8);
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_2: /* TODO: Test negative uval16. */
+		sys_put_le16(ctrl->uval16, buf);
+		size = 2U;
+		LOG_DBG("SET CID=0x%08x: uval16=%u", ctrl->id, ctrl->uval16);
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_3:
+	case UAC1_PARAM_LAYOUT_3BYTES:
+		sys_put_le32(ctrl->uval16, buf);
+		size = 4U;
+		LOG_DBG("SET CID=0x%08x: uval32=%u", ctrl->id, ctrl->uval32);
+		break;
+	default:
+		LOG_ERR("Invalid layout %u for CID 0x%08x", mapping->layout, ctrl->id);
+		return -EINVAL;
+	}
+
+	ret = layout_size(mapping->layout, &size);
+	if (unlikely(ret != 0)) {
+		LOG_ERR("Invalid layout %u for CID 0x%08x", mapping->layout, ctrl->id);
+		return ret;
+	}
+
+	ret = usbh_uac2_control_request(host_data, dir, mapping, channel,
+					SET_CUR, false, buf, size);
+	if (unlikely(ret != 0)) {
+		return ret;
+	}
+
+	switch (ctrl->id) {
+	case AUDIO_CID_SAMPLE_RATE:
+		if (dir == USBH_CAPTURE) {
+			host_data->current_in_format.sample_rate = ctrl->uval32;
+		} else {
+			host_data->current_out_format.sample_rate = ctrl->uval32;
+		}
+		LOG_INF("%s sample rate set to %u Hz",
+			dir == USBH_CAPTURE ? "Capture" : "Playback", ctrl->uval32);
+		break;
+
+	case AUDIO_CID_VOLUME:
+		if (dir == USBH_CAPTURE) {
+			host_data->in_volume_info.cur_volume = ctrl->val16;
+		} else {
+			host_data->out_volume_info.cur_volume = ctrl->val16;
+		}
+		LOG_INF("%s volume set to %d/256 dB",
+			dir == USBH_CAPTURE ? "Capture" : "Playback", ctrl->val16);
+		break;
+
+	case AUDIO_CID_MUTE:
+		LOG_INF("%s mute set to %u",
+			dir == USBH_CAPTURE ? "Capture" : "Playback", ctrl->uval8);
+		break;
+
+	default:
+		LOG_DBG("Control 0x%08x set successfully (no caching)", ctrl->id);
+		break;
+	}
+
+	return 0;
+}
+
+static int ctrl_query_range_uac2(struct uac_host_data *host_data,
+				 enum usbh_uac2_stream_dir dir,
+				 uint8_t channel,
+				 struct uac2_ctrl_query *query)
 {
 	uint8_t buf_layout1[sizeof(struct uac2_layout1_range)];
 	uint8_t buf_layout2[sizeof(struct uac2_layout2_range)];
@@ -3555,14 +4405,14 @@ static int ctrl_query_range(struct uac2_host_data *host_data,
 	void *data;
 	int ret;
 
-	mapping = find_ctrl_mapping_by_cid(query->id);
+	mapping = find_ctrl_mapping(query->id, UAC_CTRL_UAC2);
 	if (mapping == NULL) {
 		LOG_ERR("Control ID 0x%08x not found", query->id);
 		return -ENOTSUP;
 	}
 
 	query->layout = mapping->layout;
-	query->is_signed = mapping->is_signed;
+	query->is_signed = mapping->flags & UAC_CTRL_SIGNED;
 	memset(&query->range, 0, sizeof(query->range));
 
 	switch (mapping->layout) {
@@ -3613,7 +4463,7 @@ static int ctrl_query_range(struct uac2_host_data *host_data,
 
 		query->range.num_subranges = sys_le16_to_cpu(r->wNumSubRanges);
 		if (query->range.num_subranges > 0) {
-			if (mapping->is_signed) {
+			if (mapping->flags & UAC_CTRL_SIGNED) {
 				query->range.subranges[0].min16 =
 					(int16_t)sys_le16_to_cpu(r->wMIN);
 				query->range.subranges[0].max16 =
@@ -3694,12 +4544,266 @@ exit:
 	return ret;
 }
 
+static int ctrl_query_range_uac1(struct uac_host_data *host_data,
+				 enum usbh_uac2_stream_dir dir,
+				 uint8_t channel,
+				 struct uac2_ctrl_query *query)
+{
+	uint32_t buf_min = 0U;
+	uint32_t buf_max = 0U;
+	uint32_t buf_res = 0U;
+	const struct uac2_ctrl_mapping *mapping;
+	uint16_t size;
+	int ret;
+
+	/* TODO: write */
+	if (query->id == AUDIO_CID_SAMPLE_RATE) {
+		const struct uac1_format_type_i_descriptor *format_type;
+
+		query->layout = UAC2_PARAM_BLOCK_LAYOUT_3;
+		query->is_signed = false;
+		if (dir == USBH_CAPTURE) {
+			format_type = (void *)host_data->in_descriptors.uac1.format_type;
+		} else {
+			format_type = (void *)host_data->out_descriptors.uac1.format_type;
+		}
+
+		if (format_type->bSamFreqType == 0U) { /* Sampling frequency is continuous. */
+			query->range.num_subranges = 1U;
+			query->range.subranges[0U].umin32 = /* tLowerSamFreq */
+				sys_get_le24((uint8_t *)format_type + 8U);
+			query->range.subranges[0U].umax32 = /* tUpperSamFreq */
+				sys_get_le24((uint8_t *)format_type + 11U);
+			query->range.subranges[0U].ustep32 = 1U;
+		} else { /* Sampling frequencies are discrete. */
+			query->range.num_subranges = MIN(CONFIG_USBH_UAC2_MAX_RANGE_SUBRANGES,
+							 format_type->bSamFreqType);
+			for (uint16_t i = 0U; i < query->range.num_subranges; ++i) {
+				query->range.subranges[i].umin32 = /* tSamFreq[i + 1] */
+					sys_get_le24((uint8_t *)format_type + 8U + (i * 3U));
+				query->range.subranges[i].umax32 = query->range.subranges[i].umin32;
+				query->range.subranges[i].ustep32 = 0U;
+			}
+		}
+
+		return 0;
+	}
+
+	mapping = find_ctrl_mapping(query->id, UAC_CTRL_UAC1);
+	if (unlikely(mapping == NULL)) {
+		LOG_ERR("Control ID 0x%08x not found", query->id);
+		return -ENOTSUP;
+	}
+
+	query->layout = mapping->layout;
+	query->is_signed = mapping->flags & UAC_CTRL_SIGNED;
+	memset(&query->range, 0x00U, sizeof(query->range));
+
+	switch (mapping->layout) {
+	case UAC2_PARAM_BLOCK_LAYOUT_1:
+		size = 1U;
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_2:
+		size = 2U;
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_3:
+		size = 4U;
+		break;
+	default:
+		LOG_ERR("Invalid layout %u for CID 0x%08x", mapping->layout, query->id);
+		return -EINVAL;
+	}
+
+	ret = usbh_uac2_control_request(host_data, dir, mapping, channel,
+					GET_MIN, true, &buf_min, size);
+	if (unlikely(ret != 0)) {
+		return ret;
+	}
+
+	ret = usbh_uac2_control_request(host_data, dir, mapping, channel,
+					GET_MAX, true, &buf_max, size);
+	if (unlikely(ret != 0)) {
+		return ret;
+	}
+
+	ret = usbh_uac2_control_request(host_data, dir, mapping, channel,
+					GET_RES, true, &buf_res, size);
+	if (unlikely(ret != 0)) {
+		return ret;
+	}
+
+	switch (mapping->layout) {
+	case UAC2_PARAM_BLOCK_LAYOUT_1:
+		query->range.subranges[0].umin8 = buf_min;
+		query->range.subranges[0].umax8 = buf_max;
+		query->range.subranges[0].ustep8 = buf_res;
+		LOG_DBG("Query CID=0x%08x: layout=1 range=%u-%u step=%u",
+			query->id, buf_min, buf_max, buf_res);
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_2:
+		query->range.subranges[0].umin16 = sys_get_le16((uint8_t *)&buf_min);
+		query->range.subranges[0].umax16 = sys_get_le16((uint8_t *)&buf_max);
+		query->range.subranges[0].ustep16 = sys_get_le16((uint8_t *)&buf_res);
+		LOG_DBG("Query CID=0x%08x: layout=2 range=%u-%u step=%u", query->id,
+			query->range.subranges[0].umin16, query->range.subranges[0].umax16,
+			query->range.subranges[0].ustep16);
+		break;
+	case UAC2_PARAM_BLOCK_LAYOUT_3:
+		query->range.subranges[0].umin32 = sys_le32_to_cpu(buf_min);
+		query->range.subranges[0].umax32 = sys_le32_to_cpu(buf_max);
+		query->range.subranges[0].ustep32 = sys_le32_to_cpu(buf_res);
+		LOG_DBG("Query CID=0x%08x: layout=3 range=%u-%u step=%u", query->id,
+			query->range.subranges[0].umin32, query->range.subranges[0].umax32,
+			query->range.subranges[0].ustep32);
+		break;
+	default:
+		LOG_ERR("Unexpected layout %u", mapping->layout);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+/*
+static int ctrl_query_volume_1(struct uac_host_data *host_data,
+			    enum usbh_uac2_stream_dir dir,
+			    uint8_t channel,
+			    uint16_t *cur, uint16_t *min, uint16_t *max, uint16_t *res)
+{
+	const void *entity = find_entity_in_path(host_data, dir, AC_DESCRIPTOR_FEATURE_UNIT);
+	int ret = 0;
+
+	if (entity == NULL) {
+		LOG_ERR("TODO: Write a proper message 1");
+		return -ENOTSUP;
+	}
+
+	const uint8_t entity_id = get_entity_id_uac1(entity, AC_DESCRIPTOR_FEATURE_UNIT);
+	if (entity_id == 0) {
+		LOG_ERR("TODO: Write a proper message 2");
+		return -EINVAL;
+	}
+
+	//const struct uac1_feature_unit_descriptor *fu = entity;
+	struct net_buf *buf_cur = usbh_xfer_buf_alloc(host_data->udev, 2U);
+	struct net_buf *buf_min = usbh_xfer_buf_alloc(host_data->udev, 2U);
+	struct net_buf *buf_max = usbh_xfer_buf_alloc(host_data->udev, 2U);
+	struct net_buf *buf_res = usbh_xfer_buf_alloc(host_data->udev, 2U);
+
+	ret = usbh_req_setup(
+		host_data->udev,
+		(USB_REQTYPE_DIR_TO_HOST << 7) | (USB_REQTYPE_TYPE_CLASS << 5) | USB_REQTYPE_RECIPIENT_INTERFACE,
+		GET_CUR,
+		channel | (FU1_VOLUME << 8U),
+		host_data->current_ctrl_iface->bInterfaceNumber | (entity_id << 8U),
+		2U,
+		buf_cur
+	);
+	if (ret != 0 || buf_cur->len == 0) {
+		LOG_ERR("FAILED TO QUERY VOLUME 1");
+		goto cleanup;
+	}
+	ret = usbh_req_setup(
+		host_data->udev,
+		(USB_REQTYPE_DIR_TO_HOST << 7) | (USB_REQTYPE_TYPE_CLASS << 5) | USB_REQTYPE_RECIPIENT_INTERFACE,
+		GET_MIN,
+		channel | (FU1_VOLUME << 8U),
+		host_data->current_ctrl_iface->bInterfaceNumber | (entity_id << 8U),
+		2U,
+		buf_min
+	);
+	if (ret != 0 || buf_min->len == 0) {
+		LOG_ERR("FAILED TO QUERY VOLUME 2");
+		goto cleanup;
+	}
+	ret = usbh_req_setup(
+		host_data->udev,
+		(USB_REQTYPE_DIR_TO_HOST << 7) | (USB_REQTYPE_TYPE_CLASS << 5) | USB_REQTYPE_RECIPIENT_INTERFACE,
+		GET_MAX,
+		channel | (FU1_VOLUME << 8U),
+		host_data->current_ctrl_iface->bInterfaceNumber | (entity_id << 8U),
+		2U,
+		buf_max
+	);
+	if (ret != 0 || buf_max->len == 0) {
+		LOG_ERR("FAILED TO QUERY VOLUME 3");
+		goto cleanup;
+	}
+	ret = usbh_req_setup(
+		host_data->udev,
+		(USB_REQTYPE_DIR_TO_HOST << 7) | (USB_REQTYPE_TYPE_CLASS << 5) | USB_REQTYPE_RECIPIENT_INTERFACE,
+		GET_RES,
+		channel | (FU1_VOLUME << 8U),
+		host_data->current_ctrl_iface->bInterfaceNumber | (entity_id << 8U),
+		2U,
+		buf_res
+	);
+	if (ret != 0 || buf_res->len == 0) {
+		LOG_ERR("FAILED TO QUERY VOLUME 4");
+		goto cleanup;
+	}
+
+	memcpy(cur, buf_cur->data, 2U);
+	memcpy(min, buf_min->data, 2U);
+	memcpy(max, buf_max->data, 2U);
+	memcpy(res, buf_res->data, 2U);
+
+cleanup:
+	usbh_xfer_buf_free(host_data->udev, buf_cur);
+	usbh_xfer_buf_free(host_data->udev, buf_min);
+	usbh_xfer_buf_free(host_data->udev, buf_max);
+	usbh_xfer_buf_free(host_data->udev, buf_res);
+	return ret;
+}
+
+static int ctrl_query_mute_1(struct uac_host_data *host_data,
+			    enum usbh_uac2_stream_dir dir,
+			    uint8_t channel,
+			    bool* mute)
+{
+	const void *entity = find_entity_in_path(host_data, dir, AC_DESCRIPTOR_FEATURE_UNIT);
+	int ret = 0;
+
+	if (entity == NULL) {
+		LOG_ERR("TODO: Write a proper message 1");
+		return -ENOTSUP;
+	}
+
+	const uint8_t entity_id = get_entity_id_uac1(entity, AC_DESCRIPTOR_FEATURE_UNIT);
+	if (entity_id == 0) {
+		LOG_ERR("TODO: Write a proper message 2");
+		return -EINVAL;
+	}
+
+	//const struct uac1_feature_unit_descriptor *fu = entity;
+	struct net_buf *buf = usbh_xfer_buf_alloc(host_data->udev, 1U);
+
+	ret = usbh_req_setup(
+		host_data->udev,
+		USB_REQTYPE_DIR_TO_HOST | USB_REQTYPE_TYPE_CLASS | USB_REQTYPE_RECIPIENT_INTERFACE,
+		GET_CUR,
+		channel | (FU1_MUTE << 8U),
+		host_data->current_ctrl_iface->bInterfaceNumber | (entity_id << 8U),
+		1U,
+		buf
+	);
+	if (ret != 0 || buf->len == 0) {
+		LOG_ERR("FAILED TO QUERY MUTE");
+		goto cleanup;
+	}
+
+	memcpy(mute, buf->data, 1U);
+
+cleanup:
+	usbh_xfer_buf_free(host_data->udev, buf);
+	return ret;
+}*/
+
 int usbh_uac2_ctrl_query(const struct device *dev,
 			 enum usbh_uac2_stream_dir dir,
 			 uint8_t channel,
 			 struct uac2_ctrl_query *query)
 {
-	struct uac2_host_data *host_data = dev->data;
+	struct uac_host_data *host_data = dev->data;
 	int ret;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -3711,19 +4815,24 @@ int usbh_uac2_ctrl_query(const struct device *dev,
 	}
 
 	k_mutex_lock(&host_data->lock, K_FOREVER);
-	ret = ctrl_query_range(host_data, dir, channel, query);
+	if (is_uac2(host_data)) {
+		ret = ctrl_query_range_uac2(host_data, dir, channel, query);
+	} else {
+		ret = ctrl_query_range_uac1(host_data, dir, channel, query);
+	}
+
 	k_mutex_unlock(&host_data->lock);
 
 	return ret;
 }
 
-static int query_uac_device_capabilities(struct usbh_class_data *const c_data,
-					 enum usbh_uac2_stream_dir dir)
+static int query_uac2_device_capabilities(struct usbh_class_data *const c_data,
+					  enum usbh_uac2_stream_dir dir)
 {
 	const struct device *dev = c_data->priv;
-	struct uac2_host_data *host_data = (void *)dev->data;
-	const struct uac2_device_descriptors *desc;
-	struct uac2_frequency_info *freq_info;
+	struct uac_host_data *host_data = (void *)dev->data;
+	const struct uac_device_descriptors *desc;
+	struct uac_frequency_info *freq_info;
 	struct uac2_volume_info *vol_info;
 	struct uac2_ctrl_query query;
 	struct uac2_control ctrl;
@@ -3739,9 +4848,14 @@ static int query_uac_device_capabilities(struct usbh_class_data *const c_data,
 					 : &host_data->out_volume_info;
 	dir_str = (dir == USBH_CAPTURE) ? "Capture" : "Playback";
 
-	if (desc->clock_source != NULL) {
+	if (desc->uac2.clock_source != NULL || !is_uac2(host_data)) {
 		query.id = AUDIO_CID_SAMPLE_RATE;
-		ret = ctrl_query_range(host_data, dir, 0, &query);
+		if (is_uac2(host_data)) {
+			ret = ctrl_query_range_uac2(host_data, dir, 0, &query);
+		} else {
+			ret = ctrl_query_range_uac1(host_data, dir, 0, &query);
+		}
+
 		if (ret == 0 && query.range.num_subranges > 0) {
 			LOG_INF("%s sample rate range: ", dir_str);
 
@@ -3762,11 +4876,11 @@ static int query_uac_device_capabilities(struct usbh_class_data *const c_data,
 		}
 
 		if (ret == 0 && query.range.num_subranges > 0) {
-			freq_info->range.wNumSubRanges = query.range.num_subranges;
-			freq_info->range.dMIN = query.range.subranges[0].umin32;
-			freq_info->range.dMAX =
+			//freq_info->range.wNumSubRanges = query.range.num_subranges;
+			freq_info->min = query.range.subranges[0].umin32;
+			freq_info->max =
 				query.range.subranges[query.range.num_subranges - 1].umax32;
-			freq_info->range.dRES = query.range.subranges[0].ustep32;
+			//freq_info->range.dRES = query.range.subranges[0].ustep32;
 			freq_info->is_valid = true;
 		} else if (ret != 0) {
 			LOG_WRN("%s: failed to query sample rate range: %d", dir_str, ret);
@@ -3775,14 +4889,26 @@ static int query_uac_device_capabilities(struct usbh_class_data *const c_data,
 		}
 	}
 
-	if (desc->feature_unit == NULL) {
+	if (desc->uac2.feature_unit == NULL) {
 		return 0;
 	}
 
-	capability = get_control_capability(desc->feature_unit, 0, FU_VOLUME_CONTROL);
+	if (is_uac2(host_data)) {
+		capability =
+			get_control_capability_uac2(desc->uac2.feature_unit, 0, FU_VOLUME_CONTROL);
+	} else {
+		capability =
+			get_control_capability_uac1(desc->uac1.feature_unit, 0, FU_VOLUME_CONTROL);
+	}
+
 	if (capability != 0x0) {
 		query.id = AUDIO_CID_VOLUME;
-		ret = ctrl_query_range(host_data, dir, 0, &query);
+		if (is_uac2(host_data)) {
+			ret = ctrl_query_range_uac2(host_data, dir, 0, &query);
+		} else {
+			ret = ctrl_query_range_uac1(host_data, dir, 0, &query);
+		}
+
 		if (ret == 0) {
 			LOG_INF("%s volume range: %d - %d dB (step %d/256)",
 				dir_str,
@@ -3798,17 +4924,27 @@ static int query_uac_device_capabilities(struct usbh_class_data *const c_data,
 		}
 
 		ctrl.id = AUDIO_CID_VOLUME;
-		ret = ctrl_get_value(host_data, dir, 0, &ctrl);
+		if (is_uac2(host_data)) {
+			ret = ctrl_get_value_uac2(host_data, dir, 0, &ctrl);
+		} else {
+			ret = ctrl_get_value_uac1(host_data, dir, 0, &ctrl);
+		}
 		if (ret == 0) {
 			LOG_INF("%s current volume: %d/256 dB", dir_str, ctrl.val16);
 			vol_info->cur_volume = ctrl.val16;
 		}
 	}
 
-	capability = get_control_capability(desc->feature_unit, 0, FU_MUTE_CONTROL);
+	if (is_uac2(host_data)) {
+		capability =
+			get_control_capability_uac2(desc->uac2.feature_unit, 0, FU_MUTE_CONTROL);
+	} else {
+		capability =
+			get_control_capability_uac1(desc->uac1.feature_unit, 0, FU_MUTE_CONTROL);
+	}
 	if (capability != 0x0) {
 		ctrl.id = AUDIO_CID_MUTE;
-		ret = ctrl_get_value(host_data, dir, 0, &ctrl);
+		ret = ctrl_get_value_uac2(host_data, dir, 0, &ctrl);
 		if (ret == 0) {
 			LOG_INF("%s mute: %s",
 				dir == USBH_CAPTURE ? "Capture" : "Playback",
@@ -3819,21 +4955,104 @@ static int query_uac_device_capabilities(struct usbh_class_data *const c_data,
 	return 0;
 }
 
+// static int query_uac1_device_capabilities(struct usbh_class_data *const c_data,
+// 					  enum usbh_uac2_stream_dir dir)
+// {
+// 	const struct device *dev = c_data->priv;
+// 	struct uac_host_data *host_data = (void *)dev->data;
+// 	const struct uac_device_descriptors *desc;
+// 	struct uac_frequency_info *freq_info;
+// 	struct uac2_volume_info *vol_info;
+// 	const char *dir_str;
+// 	uint8_t capability;
+
+// 	desc = (dir == USBH_CAPTURE) ? &host_data->in_descriptors
+// 				     : &host_data->out_descriptors;
+// 	freq_info = (dir == USBH_CAPTURE) ? &host_data->in_frequency_info
+// 					  : &host_data->out_frequency_info;
+// 	vol_info = (dir == USBH_CAPTURE) ? &host_data->in_volume_info
+// 					  : &host_data->out_volume_info;
+
+// 	dir_str = (dir == USBH_CAPTURE) ? "Capture" : "Playback";
+
+// 	if (desc->uac1.format_type->bFormatType != FORMAT_TYPE_I) {
+// 		LOG_ERR("Format types other than FORMAT_TYPE_I are not supported.");
+// 		return -EINVAL;
+// 	}
+
+// 	const struct uac1_format_type_i_descriptor *format_type =
+// 		(const struct uac1_format_type_i_descriptor *)desc->uac1.format_type;
+
+// 	if (format_type->bSamFreqType == 0) { /* Sampling frequency is continuous. */
+// 		//freq_info->range.wNumSubRanges = 1U;
+// 		freq_info->min = sys_get_le24((uint8_t*)format_type + 8U); /* tLowerSamFreq */
+// 		freq_info->max = sys_get_le24((uint8_t*)format_type + 11U); /* tUpperSamFreq */
+// 		//freq_info->range.dRES = 1u; // TODO: arbitrary.
+// 		freq_info->is_valid = true;
+// 	} else { /* Sampling frequencies are discrete. */
+// 		//freq_info->range.wNumSubRanges = format_type->bSamFreqType;
+// 		freq_info->min = sys_get_le24((uint8_t*)format_type + 8U); /* tSamFreq[1] */
+// 		freq_info->max = sys_get_le24((uint8_t*)format_type + 8U +
+// 				 (format_type->bSamFreqType - 1U) * 3U); /* Last tSamFreq */
+// 		//freq_info->range.dRES = 1u; // TODO: arbitrary.
+// 		freq_info->is_valid = true;
+// 	}
+
+// 	/* TODO: Write a prettier message. */
+// 	LOG_INF("Sampling frequency from %u to %u", freq_info->min, freq_info->max);
+
+// 	if (desc->uac1.feature_unit == NULL) {
+// 		return 0;
+// 	}
+
+// 	capability = get_control_capability_uac1(desc->uac1.feature_unit, 0, FU1_VOLUME);
+
+// 	if (capability != 0x0) {
+// 		ctrl_query_volume_1(host_data, dir, 0,
+// 			&vol_info->cur_volume,
+// 			&vol_info->range.wMIN,
+// 			&vol_info->range.wMAX,
+// 			&vol_info->range.wRES
+// 		);
+// 		LOG_INF("VOL: %u - %u (%u)", vol_info->range.wMIN, vol_info->range.wMAX, vol_info->cur_volume); // TODO: Proper message.
+// 	}
+
+// 	capability = get_control_capability_uac1(desc->uac1.feature_unit, 0, FU1_MUTE);
+
+// 	if (capability != 0x0) {
+// 		bool mute;
+// 		ctrl_query_mute_1(host_data, dir, 0, &mute);
+// 		LOG_INF("Mute: %u", mute);
+// 	}
+
+// 	return 0;
+// }
+
 static int query_device_capabilities(struct usbh_class_data *const c_data)
 {
 	const struct device *dev = c_data->priv;
-	struct uac2_host_data *host_data = (void *)dev->data;
+	struct uac_host_data *host_data = (void *)dev->data;
 	int ret;
 
 	if (host_data->in_stream_iface.iface != NULL) {
-		ret = query_uac_device_capabilities(c_data, USBH_CAPTURE);
+		//if (is_uac2(host_data)) {
+			ret = query_uac2_device_capabilities(c_data, USBH_CAPTURE);
+		//} else {
+		//	ret = query_uac1_device_capabilities(c_data, USBH_CAPTURE);
+		//}
+
 		if (ret != 0) {
 			LOG_WRN("Failed to query IN stream capabilities: %d", ret);
 		}
 	}
 
 	if (host_data->out_stream_iface.iface != NULL) {
-		ret = query_uac_device_capabilities(c_data, USBH_PLAYBACK);
+		//if (is_uac2(host_data)) {
+			ret = query_uac2_device_capabilities(c_data, USBH_PLAYBACK);
+		//} else {
+		//	ret = query_uac1_device_capabilities(c_data, USBH_PLAYBACK);
+		//}
+
 		if (ret != 0) {
 			LOG_WRN("Failed to query OUT stream capabilities: %d", ret);
 		}
@@ -3845,7 +5064,7 @@ static int query_device_capabilities(struct usbh_class_data *const c_data)
 static int usbh_uac2_init(struct usbh_class_data *const c_data)
 {
 	const struct device *dev = c_data->priv;
-	struct uac2_host_data *host_data = (void *)dev->data;
+	struct uac_host_data *host_data = (void *)dev->data;
 
 	memset(host_data, 0x00, sizeof(*host_data));
 	k_mutex_init(&host_data->lock);
@@ -3857,8 +5076,10 @@ static int usbh_uac2_init(struct usbh_class_data *const c_data)
 static int usbh_uac2_probe(struct usbh_class_data *const c_data,
 			   struct usb_device *const udev, uint8_t iface)
 {
+	LOG_ERR("PROBE");
+
 	const struct device *dev = c_data->priv;
-	struct uac2_host_data *host_data = (void *)dev->data;
+	struct uac_host_data *host_data = (void *)dev->data;
 	uint8_t target_iface;
 	int ret;
 
@@ -3881,7 +5102,7 @@ static int usbh_uac2_probe(struct usbh_class_data *const c_data,
 
 	ret = parse_descriptors(c_data, target_iface);
 	if (ret != 0) {
-		LOG_ERR("Failed to parse UAC2 descriptors: %d", ret);
+		LOG_ERR("Failed to parse UAC2 descriptors: %d", ret); /* TODO: change all log messages from UAC2 to UAC or UAC1/2 */
 		goto error_cleanup;
 	}
 
@@ -3896,7 +5117,12 @@ static int usbh_uac2_probe(struct usbh_class_data *const c_data,
 		LOG_WRN("Failed to query device capabilities: %d", ret);
 	}
 
-	ret = init_format(host_data);
+	if (is_uac2(host_data)) {
+		ret = init_format_uac2(host_data);
+	} else {
+		ret = init_format_uac1(host_data);
+	}
+
 	if (ret != 0) {
 		LOG_ERR("Failed to initialize format: %d", ret);
 		goto error_cleanup;
@@ -3919,7 +5145,7 @@ error_cleanup:
 static int usbh_uac2_removed(struct usbh_class_data *const c_data)
 {
 	const struct device *dev = c_data->priv;
-	struct uac2_host_data *host_data = (void *)dev->data;
+	struct uac_host_data *host_data = (void *)dev->data;
 
 	k_mutex_lock(&host_data->lock, K_FOREVER);
 
@@ -3951,8 +5177,8 @@ int usbh_uac2_get_format(const struct device *dev,
 			 uint8_t *channels,
 			 uint8_t *bit_resolution)
 {
-	struct uac2_host_data *host_data = dev->data;
-	const struct uac2_format_info *format;
+	struct uac_host_data *host_data = dev->data;
+	const struct uac_format_info *format;
 	int ret = 0;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -3997,7 +5223,7 @@ int usbh_uac2_ctrl_set(const struct device *dev,
 		       uint8_t channel,
 		       struct uac2_control *ctrl)
 {
-	struct uac2_host_data *host_data = dev->data;
+	struct uac_host_data *host_data = dev->data;
 	int ret;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -4009,7 +5235,12 @@ int usbh_uac2_ctrl_set(const struct device *dev,
 	}
 
 	k_mutex_lock(&host_data->lock, K_FOREVER);
-	ret = ctrl_set_value(host_data, dir, channel, ctrl);
+	if (is_uac2(host_data)) {
+		ret = ctrl_set_value_uac2(host_data, dir, channel, ctrl);
+	} else {
+		ret = ctrl_set_value_uac1(host_data, dir, channel, ctrl);
+	}
+
 	k_mutex_unlock(&host_data->lock);
 
 	return ret;
@@ -4020,7 +5251,7 @@ int usbh_uac2_ctrl_get(const struct device *dev,
 		       uint8_t channel,
 		       struct uac2_control *ctrl)
 {
-	struct uac2_host_data *host_data = dev->data;
+	struct uac_host_data *host_data = dev->data;
 	int ret;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -4032,7 +5263,11 @@ int usbh_uac2_ctrl_get(const struct device *dev,
 	}
 
 	k_mutex_lock(&host_data->lock, K_FOREVER);
-	ret = ctrl_get_value(host_data, dir, channel, ctrl);
+	if (is_uac2(host_data)) {
+		ret = ctrl_get_value_uac2(host_data, dir, channel, ctrl);
+	} else {
+		ret = ctrl_get_value_uac1(host_data, dir, channel, ctrl);
+	}
 	k_mutex_unlock(&host_data->lock);
 
 	return ret;
@@ -4042,7 +5277,7 @@ int usbh_uac2_start_stream_in(const struct device *dev,
 			      usbh_uac2_transfer_cb_t callback,
 			      void *user_data)
 {
-	struct uac2_host_data *host_data = dev->data;
+	struct uac_host_data *host_data = dev->data;
 	int ret;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -4073,7 +5308,7 @@ int usbh_uac2_start_stream_in(const struct device *dev,
 
 int usbh_uac2_stop_stream_in(const struct device *dev)
 {
-	struct uac2_host_data *host_data = dev->data;
+	struct uac_host_data *host_data = dev->data;
 	int ret;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -4099,7 +5334,7 @@ int usbh_uac2_start_stream_out(const struct device *dev,
 			       usbh_uac2_transfer_cb_t callback,
 			       void *user_data)
 {
-	struct uac2_host_data *host_data = dev->data;
+	struct uac_host_data *host_data = dev->data;
 	int ret;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -4130,7 +5365,7 @@ int usbh_uac2_start_stream_out(const struct device *dev,
 
 int usbh_uac2_stop_stream_out(const struct device *dev)
 {
-	struct uac2_host_data *host_data = dev->data;
+	struct uac_host_data *host_data = dev->data;
 	int ret;
 
 	if (!atomic_test_bit(&host_data->device_flags, UAC2_DEVICE_FLAG_CONNECTED)) {
@@ -4172,14 +5407,20 @@ static struct usbh_class_filter usbh_uac2_filters[] = {
 		.sub = AUDIOCONTROL,
 		.proto = AF_VERSION_02_00,
 	},
+	{
+		.flags = USBH_CLASS_MATCH_CODE_TRIPLE,
+		.class = AUDIO,
+		.sub = AUDIOCONTROL,
+		.proto = 0,
+	},
 	{0},
 };
 
 #define USBH_UAC2_DEVICE_DEFINE(n, _)						\
-	static struct uac2_host_data uac2_host_data##n;				\
+	static struct uac_host_data uac_host_data##n;				\
 										\
 	DEVICE_DEFINE(usbh_uac2_##n, "usbh_uac2_" #n, NULL, NULL,		\
-		      &uac2_host_data##n, NULL, POST_KERNEL,			\
+		      &uac_host_data##n, NULL, POST_KERNEL,			\
 		      CONFIG_KERNEL_INIT_PRIORITY_DEVICE, NULL);		\
 										\
 	USBH_DEFINE_CLASS(uac2_host_c_data_##n, &usbh_uac2_class_api,		\

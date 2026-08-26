@@ -91,7 +91,7 @@ static void usbh_class_probe_function(struct usb_device *const udev,
 
 		if (c_node->state == USBH_CLASS_STATE_BOUND &&
 		    c_data->udev == udev && c_data->iface == iface) {
-			LOG_DBG("Interface %u bound to '%s', skipping",
+			LOG_WRN("Interface %u bound to '%s', skipping",
 				iface, c_data->name);
 			return;
 		}
@@ -102,25 +102,25 @@ static void usbh_class_probe_function(struct usb_device *const udev,
 		struct usbh_class_data *const c_data = c_node->c_data;
 
 		if (c_node->state != USBH_CLASS_STATE_IDLE) {
-			LOG_DBG("Class %s already matched, skipping",
+			LOG_WRN("Class %s already matched, skipping",
 				c_data->name);
 			continue;
 		}
 
 		if (!usbh_class_is_matching(c_node->filters, filter_data)) {
-			LOG_DBG("Class %s not matching interface %u",
+			LOG_WRN("Class %s not matching interface %u",
 				c_data->name, iface);
 			continue;
 		}
 
 		ret = usbh_class_probe(c_data, udev, iface);
 		if (ret == -ENOTSUP) {
-			LOG_DBG("Class %s not supporting this function, skipping",
+			LOG_WRN("Class %s not supporting this function, skipping",
 				c_data->name);
 			continue;
 		}
 
-		LOG_INF("Class '%s' matches interface %u", c_data->name, iface);
+		LOG_WRN("Class '%s' matches interface %u", c_data->name, iface);
 		c_node->state = USBH_CLASS_STATE_BOUND;
 		c_data->udev = udev;
 		c_data->iface = iface;

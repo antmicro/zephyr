@@ -220,7 +220,7 @@ static int set_initial_volume(const struct device *uac2_dev,
 	min_volume = query.range.subranges[0].min16;
 	max_volume = query.range.subranges[0].max16;
 	volume_step = (max_volume - min_volume) / (HOST_MAX_VOLUME - HOST_MIN_VOLUME);
-	target_volume = min_volume + (volume_step * g_host_cur_volume);
+	target_volume = max_volume;//min_volume + (volume_step * g_host_cur_volume);
 
 	db_int = target_volume / 256;
 	db_frac = (abs(target_volume % 256) * 100) / 256;
@@ -752,8 +752,8 @@ int main(void)
 		err = configure_audio_format(uac2_dev, &caps);
 		if (err != 0) {
 			LOG_ERR("Failed to configure audio format");
-			k_sleep(K_MSEC(50));
-			continue;
+			//k_sleep(K_MSEC(50));
+			//continue;
 		}
 
 		err = start_audio_playback(uac2_dev, &caps);
@@ -763,12 +763,12 @@ int main(void)
 			continue;
 		}
 
-		err = start_audio_capture(uac2_dev, &caps);
+		/*err = start_audio_capture(uac2_dev, &caps);
 		if (err != 0) {
 			LOG_ERR("Failed to start audio recording");
 			k_sleep(K_MSEC(50));
 			continue;
-		}
+		}*/
 
 		monitor_connection(uac2_dev, &caps);
 

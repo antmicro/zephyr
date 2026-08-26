@@ -12,7 +12,6 @@
 #define ZEPHYR_INCLUDE_USB_CLASS_USBH_UAC2_H_
 
 #include <zephyr/device.h>
-#include "uac2.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -298,6 +297,12 @@ extern "C" {
 /** Terminal not available */
 #define TERMINAL_NA					0
 
+/* TODO: write */
+#define UAC_CTRL_SIGNED					0x01U
+#define UAC_CTRL_UAC1					0x02U
+#define UAC_CTRL_UAC2					0x04U
+#define UAC_CTRL_EP					0x08U
+
 /**
  * @brief Audio stream direction
  */
@@ -428,8 +433,8 @@ struct uac2_ctrl_mapping {
 	uint8_t ctrl_selector;
 	/** Control layout (1, 2, or 4 bytes) */
 	uint8_t layout;
-	/** Whether control values are signed */
-	bool is_signed;
+	/** TODO: write */
+	uint8_t flags;
 	/** UAC2 unit subtype */
 	uint8_t unit_subtype;
 };

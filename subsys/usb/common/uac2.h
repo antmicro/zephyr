@@ -5,9 +5,9 @@
 
 /**
  * @file
- * @brief USB Audio Class 2.0 definitions
+ * @brief USB Audio Class 1.0 and 2.0 definitions
  *
- * This file contains USB Audio Class 2.0 definitions that are shared
+ * This file contains USB Audio Class 1.0 and 2.0 definitions that are shared
  * between host and device implementations.
  */
 
@@ -21,35 +21,50 @@ extern "C" {
 #endif
 
 /**
- * @defgroup usb_uac2_definitions USB Audio Class 2.0 Definitions
+ * @defgroup usb_uac2_definitions USB Audio Class 1.0 and 2.0 Definitions
  * @ingroup usb
+ *
+ * These definitions are sourced from:
+ * - Universal Serial Bus Device Class Definition for Audio Devices 2.0 (Audio20 final.pdf)
+ * - Universal Serial Bus Device Class Definition for Audio Data Formats 2.0 (Frmts20 final.pdf)
+ * - Universal Serial Bus Device Class Definition for Terminal Types 2.0 (Termt20 final.pdf)
+ * - Universal Serial Bus Device Class Definition for Audio Devices 1.0 (audio10.pdf)
+ * - Universal Serial Bus Device Class Definition for Audio Data Formats 1.0 (frmts10.pdf)
+ * - Universal Serial Bus Device Class Definition for Terminal Types 1.0 (termt10.pdf)
  * @{
  */
 
-/* A.1 Audio Function Class Code */
+/* TODO: update comments to also include chapters from UAC1 definition. */
+
+/* UAC2/A.1 Audio Function Class Code */
 #define AUDIO_FUNCTION				AUDIO
 
-/* A.2 Audio Function Subclass Codes */
+/* UAC2/A.2 Audio Function Subclass Codes */
 #define FUNCTION_SUBCLASS_UNDEFINED		0x00
 
-/* A.3 Audio Function Protocol Codes */
+/* UAC2/A.3 Audio Function Protocol Codes */
 #define FUNCTION_PROTOCOL_UNDEFINED		0x00
 #define AF_VERSION_02_00			IP_VERSION_02_00
 
-/* A.4 Audio Interface Class Code */
+/* UAC2/A.4 Audio Interface Class Code / UAC1/A.1 Audio Interface Class Code */
 #define AUDIO					0x01
 
-/* A.5 Audio Interface Subclass Codes */
+/* UAC2/A.5 Audio Interface Subclass Codes */
 #define INTERFACE_SUBCLASS_UNDEFINED		0x00
+/* UAC1/A.2 Audio Interface Subclass Codes */
+#define SUBCLASS_UNDEFINED			0x00
+/* UAC2/A.5 Audio Interface Subclass Codes and UAC1/A.2 Audio Interface Subclass Codes */
 #define AUDIOCONTROL				0x01
 #define AUDIOSTREAMING				0x02
 #define MIDISTREAMING				0x03
 
-/* A.6 Audio Interface Protocol Codes */
+/* UAC2/A.6 Audio Interface Protocol Codes */
 #define INTERFACE_PROTOCOL_UNDEFINED		0x00
 #define IP_VERSION_02_00			0x20
+/* UAC1/A.3 Audio Interface Protocol Codes */
+#define PR_PROTOCOL_UNDEFINED			0x00
 
-/* A.7 Audio Function Category Codes */
+/* UAC2/A.7 Audio Function Category Codes */
 #define FUNCTION_SUBCLASS_UNDEFINED		0x00
 #define DESKTOP_SPEAKER				0x01
 #define HOME_THEATER				0x02
@@ -65,7 +80,8 @@ extern "C" {
 #define CONTROL_PANEL				0x0C
 #define OTHER					0xFF
 
-/* A.8 Audio Class-Specific Descriptor Types */
+/* UAC2/A.8 Audio Class-Specific Descriptor Types and
+ * UAC1/A.4 Audio Class-Specific Descriptor Types */
 #define CS_UNDEFINED				0x20
 #define CS_DEVICE				0x21
 #define CS_CONFIGURATION			0x22
@@ -73,53 +89,86 @@ extern "C" {
 #define CS_INTERFACE				0x24
 #define CS_ENDPOINT				0x25
 
-/* A.9 Audio Class-Specific AC Interface Descriptor Subtypes */
-#define AC_DESCRIPTOR_UNDEFINED			0x00
-#define AC_DESCRIPTOR_HEADER			0x01
-#define AC_DESCRIPTOR_INPUT_TERMINAL		0x02
-#define AC_DESCRIPTOR_OUTPUT_TERMINAL		0x03
-#define AC_DESCRIPTOR_MIXER_UNIT		0x04
-#define AC_DESCRIPTOR_SELECTOR_UNIT		0x05
-#define AC_DESCRIPTOR_FEATURE_UNIT		0x06
-#define AC_DESCRIPTOR_EFFECT_UNIT		0x07
-#define AC_DESCRIPTOR_PROCESSING_UNIT		0x08
-#define AC_DESCRIPTOR_EXTENSION_UNIT		0x09
-#define AC_DESCRIPTOR_CLOCK_SOURCE		0x0A
-#define AC_DESCRIPTOR_CLOCK_SELECTOR		0x0B
-#define AC_DESCRIPTOR_CLOCK_MULTIPLIER		0x0C
-#define AC_DESCRIPTOR_SAMPLE_RATE_CONVERTER	0x0D
+/* UAC2/A.9 Audio Class-Specific AC Interface Descriptor Subtypes */
+#define UAC2_AC_DESCRIPTOR_UNDEFINED			0x00
+#define UAC2_AC_DESCRIPTOR_HEADER			0x01
+#define UAC2_AC_DESCRIPTOR_INPUT_TERMINAL		0x02
+#define UAC2_AC_DESCRIPTOR_OUTPUT_TERMINAL		0x03
+#define UAC2_AC_DESCRIPTOR_MIXER_UNIT			0x04
+#define UAC2_AC_DESCRIPTOR_SELECTOR_UNIT		0x05
+#define UAC2_AC_DESCRIPTOR_FEATURE_UNIT			0x06
+#define UAC2_AC_DESCRIPTOR_EFFECT_UNIT			0x07
+#define UAC2_AC_DESCRIPTOR_PROCESSING_UNIT		0x08
+#define UAC2_AC_DESCRIPTOR_EXTENSION_UNIT		0x09
+#define UAC2_AC_DESCRIPTOR_CLOCK_SOURCE			0x0A
+#define UAC2_AC_DESCRIPTOR_CLOCK_SELECTOR		0x0B
+#define UAC2_AC_DESCRIPTOR_CLOCK_MULTIPLIER		0x0C
+#define UAC2_AC_DESCRIPTOR_SAMPLE_RATE_CONVERTER	0x0D
+/* UAC1/A.5 Audio Class-Specific AC Interface Descriptor Subtypes */
+#define UAC1_AC_DESCRIPTOR_UNDEFINED			0x00
+#define UAC1_AC_DESCRIPTOR_HEADER			0x01
+#define UAC1_AC_DESCRIPTOR_INPUT_TERMINAL		0x02
+#define UAC1_AC_DESCRIPTOR_OUTPUT_TERMINAL		0x03
+#define UAC1_AC_DESCRIPTOR_MIXER_UNIT			0x04
+#define UAC1_AC_DESCRIPTOR_SELECTOR_UNIT		0x05
+#define UAC1_AC_DESCRIPTOR_FEATURE_UNIT			0x06
+#define UAC1_AC_DESCRIPTOR_PROCESSING_UNIT		0x07
+#define UAC1_AC_DESCRIPTOR_EXTENSION_UNIT		0x08
 
-/* A.10 Audio Class-Specific AS Interface Descriptor Subtypes */
-#define AS_DESCRIPTOR_UNDEFINED			0x00
-#define AS_DESCRIPTOR_GENERAL			0x01
-#define AS_DESCRIPTOR_FORMAT_TYPE		0x02
-#define AS_DESCRIPTOR_ENCODER			0x03
-#define AS_DESCRIPTOR_DECODER			0x04
+/* UAC2/A.10 Audio Class-Specific AS Interface Descriptor Subtypes */
+#define UAC2_AS_DESCRIPTOR_UNDEFINED		0x00
+#define UAC2_AS_DESCRIPTOR_GENERAL		0x01
+#define UAC2_AS_DESCRIPTOR_FORMAT_TYPE		0x02
+#define UAC2_AS_DESCRIPTOR_ENCODER		0x03
+#define UAC2_AS_DESCRIPTOR_DECODER		0x04
+/* UAC1/A.6 Audio Class-Specific AS Interface Descriptor Types */
+#define UAC1_AS_DESCRIPTOR_UNDEFINED		0x00
+#define UAC1_AS_DESCRIPTOR_GENERAL		0x01
+#define UAC1_AS_DESCRIPTOR_FORMAT_TYPE		0x02
+#define UAC1_AS_DESCRIPTOR_FORMAT_SPECIFIC	0x03
 
-/* A.11 Effect Unit Effect Types */
+/* UAC2/A.11 Effect Unit Effect Types */
 #define EFFECT_TYPE_UNDEFINED			0x00
 #define PARAM_EQ_SECTION_EFFECT			0x01
 #define REVERBERATION_EFFECT			0x02
 #define MOD_DELAY_EFFECT			0x03
 #define DYN_RANGE_COMP_EFFECT			0x04
 
-/* A.12 Processing Unit Process Types */
+/* UAC2/A.12 Processing Unit Process Types and UAC1/A.7 Processing Unit Process Types */
 #define PROCESS_UNDEFINED			0x00
 #define UP_DOWNMIX_PROCESS			0x01
 #define DOLBY_PROLOGIC_PROCESS			0x02
 #define STEREO_EXTENDER_PROCESS			0x03
+/* UAC1/A.7 Processing Unit Process Types */
+#define REVERBERATION_PROCESS			0x04
+#define CHORUS_PROCESS				0x05
+#define DYN_RANGE_COMP_PROCESS			0x06
 
-/* A.13 Audio Class-Specific Endpoint Descriptor Subtypes */
+/* UAC2/A.13 Audio Class-Specific Endpoint Descriptor Subtypes and
+ * UAC1/A.8 Audio Class-Specific Endpoint Descriptor Subtypes */
 #define DESCRIPTOR_UNDEFINED			0x00
 #define EP_GENERAL				0x01
 
-/* A.14 Audio Class-Specific Request Codes */
-#define REQUEST_CODE_UNDEFINED			0x00
+/* UAC2/A.14 Audio Class-Specific Request Codes */
 #define CUR					0x01
 #define RANGE					0x02
 #define MEM					0x03
+/* UAC1/A.9 Audio Class-Specific Request Codes */
+#define SET_CUR					0x01
+#define GET_CUR					0x81
+#define SET_MIN					0x02
+#define GET_MIN					0x82
+#define SET_MAX					0x03
+#define GET_MAX					0x83
+#define SET_RES					0x04
+#define GET_RES					0x84
+#define SET_MEM					0x05
+#define GET_MEM					0x85
+#define GET_STAT				0xFF
+/* UAC2/A.14 Audio Class-Specific Request Codes and UAC1/A.9 Audio Class-Specific Request Codes */
+#define REQUEST_CODE_UNDEFINED			0x00
 
-/* A.15 Encoder Type Codes */
+/* UAC2/A.15 Encoder Type Codes */
 #define ENCODER_UNDEFINED			0x00
 #define OTHER_ENCODER				0x01
 #define MPEG_ENCODER				0x02
@@ -127,7 +176,7 @@ extern "C" {
 #define WMA_ENCODER				0x04
 #define DTS_ENCODER				0x05
 
-/* A.16 Decoder Type Codes */
+/* UAC2/A.16 Decoder Type Codes */
 #define DECODER_UNDEFINED			0x00
 #define OTHER_DECODER				0x01
 #define MPEG_DECODER				0x02
@@ -135,23 +184,24 @@ extern "C" {
 #define WMA_DECODER				0x04
 #define DTS_DECODER				0x05
 
-/* A.17.1 Clock Source Control Selectors */
+/* UAC2/A.17.1 Clock Source Control Selectors */
 #define CS_CONTROL_UNDEFINED			0x00
 #define CS_SAM_FREQ_CONTROL			0x01
 #define CS_CLOCK_VALID_CONTROL			0x02
 
-/* A.17.2 Clock Selector Control Selectors */
+/* UAC2/A.17.2 Clock Selector Control Selectors */
 #define CX_CONTROL_UNDEFINED			0x00
 #define CX_CLOCK_SELECTOR_CONTROL		0x01
 
-/* A.17.3 Clock Multiplier Control Selectors */
+/* UAC2/A.17.3 Clock Multiplier Control Selectors */
 #define CM_CONTROL_UNDEFINED			0x00
 #define CM_NUMERATOR_CONTROL			0x01
 #define CM_DENOMINATOR_CONTROL			0x02
 
-/* A.17.4 Terminal Control Selectors */
+/* UAC2/A.17.4 Terminal Control Selectors and UAC1/A.10.2 Feature Unit Control Selectors */
 #define TE_CONTROL_UNDEFINED			0x00
 #define TE_COPY_PROTECT_CONTROL			0x01
+/* UAC2/A.17.4 Terminal Control Selectors */
 #define TE_CONNECTOR_CONTROL			0x02
 #define TE_OVERLOAD_CONTROL			0x03
 #define TE_CLUSTER_CONTROL			0x04
@@ -159,7 +209,7 @@ extern "C" {
 #define TE_OVERFLOW_CONTROL			0x06
 #define TE_LATENCY_CONTROL			0x07
 
-/* A.17.5 Mixer Control Selectors */
+/* UAC2/A.17.5 Mixer Control Selectors */
 #define MU_CONTROL_UNDEFINED			0x00
 #define MU_MIXER_CONTROL			0x01
 #define MU_CLUSTER_CONTROL			0x02
@@ -167,12 +217,12 @@ extern "C" {
 #define MU_OVERFLOW_CONTROL			0x04
 #define MU_LATENCY_CONTROL			0x05
 
-/* A.17.6 Selector Control Selectors */
+/* UAC2/A.17.6 Selector Control Selectors */
 #define SU_CONTROL_UNDEFINED			0x00
 #define SU_SELECTOR_CONTROL			0x01
 #define SU_LATENCY_CONTROL			0x02
 
-/* A.17.7 Feature Unit Control Selectors */
+/* UAC2/A.17.7 Feature Unit Control Selectors and UAC1/A.10.2 Feature Unit Control Selectors */
 #define FU_CONTROL_UNDEFINED			0x00
 #define FU_MUTE_CONTROL				0x01
 #define FU_VOLUME_CONTROL			0x02
@@ -184,6 +234,7 @@ extern "C" {
 #define FU_DELAY_CONTROL			0x08
 #define FU_BASS_BOOST_CONTROL			0x09
 #define FU_LOUDNESS_CONTROL			0x0A
+/* UAC2/A.17.7 Feature Unit Control Selectors */
 #define FU_INPUT_GAIN_CONTROL			0x0B
 #define FU_INPUT_GAIN_PAD_CONTROL		0x0C
 #define FU_PHASE_INVERTER_CONTROL		0x0D
@@ -191,7 +242,7 @@ extern "C" {
 #define FU_OVERFLOW_CONTROL			0x0F
 #define FU_LATENCY_CONTROL			0x10
 
-/* A.17.8.1 Parametric Equalizer Section Effect Unit Control Selectors */
+/* UAC2/A.17.8.1 Parametric Equalizer Section Effect Unit Control Selectors */
 #define PE_CONTROL_UNDEFINED			0x00
 #define PE_ENABLE_CONTROL			0x01
 #define PE_CENTERFREQ_CONTROL			0x02
@@ -201,9 +252,11 @@ extern "C" {
 #define PE_OVERFLOW_CONTROL			0x06
 #define PE_LATENCY_CONTROL			0x07
 
-/* A.17.8.2 Reverberation Effect Unit Control Selectors */
+/* UAC2/A.17.8.2 Reverberation Effect Unit Control Selectors and
+ * UAC1/A.10.3.4 Reverberation Professing Unit Control Selectors */
 #define RV_CONTROL_UNDEFINED			0x00
 #define RV_ENABLE_CONTROL			0x01
+/* UAC2/A.17.8.2 Reverberation Effect Unit Control Selectors */
 #define RV_TYPE_CONTROL				0x02
 #define RV_LEVEL_CONTROL			0x03
 #define RV_TIME_CONTROL				0x04
@@ -214,6 +267,17 @@ extern "C" {
 #define RV_UNDERFLOW_CONTROL			0x09
 #define RV_OVERFLOW_CONTROL			0x0A
 #define RV_LATENCY_CONTROL			0x0B
+/* UAC1/A.10.3.4 Reverberation Professing Unit Control Selectors */
+#define REVERB_LEVEL_CONTROL			0x02
+#define REVERB_TIME_CONTROL			0x03
+#define REVERB_FEEDBACK_CONTROL			0x04
+
+/* UAC1/A.10.3.5 Chorus Processing Unit Control Selectors */
+#define CH_CONTROL_UNDEFINED			0x00
+#define CH_ENABLE_CONTROL			0x01
+#define CHORUS_LEVEL_CONTROL			0x02
+#define CHORUS_RATE_CONTROL			0x03
+#define CHORUS_DEPTH_CONTROL			0x04
 
 /* A.17.8.3 Modulation Delay Effect Unit Control Selectors */
 #define MD_CONTROL_UNDEFINED			0x00
@@ -227,7 +291,8 @@ extern "C" {
 #define MD_OVERFLOW_CONTROL			0x08
 #define MD_LATENCY_CONTROL			0x09
 
-/* A.17.8.4 Dynamic Range Compressor Effect Unit Control Selectors */
+/* UAC2/A.17.8.4 Dynamic Range Compressor Effect Unit Control Selectors and
+ * UAC1/A.10.3.6 Dynamic Range Compressor Processing Unit Control Selectors */
 #define DR_CONTROL_UNDEFINED			0x00
 #define DR_ENABLE_CONTROL			0x01
 #define DR_COMPRESSION_RATE_CONTROL		0x02
@@ -235,29 +300,34 @@ extern "C" {
 #define DR_THRESHOLD_CONTROL			0x04
 #define DR_ATTACK_TIME_CONTROL			0x05
 #define DR_RELEASE_TIME_CONTROL			0x06
+/* UAC2/A.17.8.4 Dynamic Range Compressor Effect Unit Control Selectors */
 #define DR_UNDERFLOW_CONTROL			0x07
 #define DR_OVERFLOW_CONTROL			0x08
 #define DR_LATENCY_CONTROL			0x09
 
-/* A.17.9.1 Up/Down-mix Processing Unit Control Selectors */
+/* UAC2/A.17.9.1 Up/Down-mix Processing Unit Control Selectors and
+ * UAC1/A.10.3.1 Up/Down-mix Processing Unit Control Selectors */
 #define UD_CONTROL_UNDEFINED			0x00
 #define UD_ENABLE_CONTROL			0x01
 #define UD_MODE_SELECT_CONTROL			0x02
+/* UAC2/A.17.9.1 Up/Down-mix Processing Unit Control Selectors */
 #define UD_CLUSTER_CONTROL			0x03
 #define UD_UNDERFLOW_CONTROL			0x04
 #define UD_OVERFLOW_CONTROL			0x05
 #define UD_LATENCY_CONTROL			0x06
 
-/* A.17.9.2 Dolby Prologic Processing Unit Control Selectors */
+/* UAC2/A.17.9.2 Dolby Prologic Processing Unit Control Selectors and
+ * UAC1/A.10.3.2 Dolby Prologic Processing Unit Control Selectors */
 #define DP_CONTROL_UNDEFINED			0x00
 #define DP_ENABLE_CONTROL			0x01
 #define DP_MODE_SELECT_CONTROL			0x02
+/* UAC2/A.17.9.2 Dolby Prologic Processing Unit Control Selectors */
 #define DP_CLUSTER_CONTROL			0x03
 #define DP_UNDERFLOW_CONTROL			0x04
 #define DP_OVERFLOW_CONTROL			0x05
 #define DP_LATENCY_CONTROL			0x06
 
-/* A.17.9.3 Stereo Extender Processing Unit Control Selectors */
+/* UAC2/A.17.9.3 Stereo Extender Processing Unit Control Selectors */
 #define ST_EXT_CONTROL_UNDEFINED		0x00
 #define ST_EXT_ENABLE_CONTROL			0x01
 #define ST_EXT_WIDTH_CONTROL			0x02
@@ -265,21 +335,28 @@ extern "C" {
 #define ST_EXT_OVERFLOW_CONTROL			0x04
 #define ST_EXT_LATENCY_CONTROL			0x05
 
-/* A.17.10 Extension Unit Control Selectors */
+/* UAC1/A.10.3.3 3D Stereo Extender Processing Unit Control Selectors */
+#define THREED_CONTROL_UNDEFINED		0x00
+#define THREED_ENABLE_CONTROL			0x01
+#define THREED_SPACIOUSNESS_CONTROL		0x03
+
+/* UAC2/A.17.10 Extension Unit Control Selectors and
+ * UAC1/A.10.4 Extension Unit Control Selectors */
 #define XU_CONTROL_UNDEFINED			0x00
 #define XU_ENABLE_CONTROL			0x01
+/* UAC2/A.17.10 Extension Unit Control Selectors */
 #define XU_CLUSTER_CONTROL			0x02
 #define XU_UNDERFLOW_CONTROL			0x03
 #define XU_OVERFLOW_CONTROL			0x04
 #define XU_LATENCY_CONTROL			0x05
 
-/* A.17.11 AudioStreaming Interface Control Selectors */
+/* UAC2/A.17.11 AudioStreaming Interface Control Selectors */
 #define AS_CONTROL_UNDEFINED			0x00
 #define AS_ACT_ALT_SETTING_CONTROL		0x01
 #define AS_VAL_ALT_SETTINGS_CONTROL		0x02
 #define AS_AUDIO_DATA_FORMAT_CONTROL		0x03
 
-/* A.17.12 Encoder Control Selectors */
+/* UAC2/A.17.12 Encoder Control Selectors */
 #define EN_CONTROL_UNDEFINED			0x00
 #define EN_BIT_RATE_CONTROL			0x01
 #define EN_QUALITY_CONTROL			0x02
@@ -297,7 +374,7 @@ extern "C" {
 #define EN_PARAM7_CONTROL			0x0E
 #define EN_PARAM8_CONTROL			0x0F
 
-/* A.17.13.1 MPEG Decoder Control Selectors */
+/* UAC2/A.17.13.1 MPEG Decoder Control Selectors */
 #define MD_CONTROL_UNDEFINED			0x00
 #define MD_DUAL_CHANNEL_CONTROL			0x01
 #define MD_SECOND_STEREO_CONTROL		0x02
@@ -309,7 +386,7 @@ extern "C" {
 #define MD_OVERFLOW_CONTROL			0x08
 #define MD_DECODER_ERROR_CONTROL		0x09
 
-/* A.17.13.2 AC-3 Decoder Control Selectors */
+/* UAC2/A.17.13.2 AC-3 Decoder Control Selectors */
 #define AD_CONTROL_UNDEFINED			0x00
 #define AD_MODE_CONTROL				0x01
 #define AD_DYN_RANGE_CONTROL			0x02
@@ -319,30 +396,34 @@ extern "C" {
 #define AD_OVERFLOW_CONTROL			0x06
 #define AD_DECODER_ERROR_CONTROL		0x07
 
-/* A.17.13.3 WMA Decoder Control Selectors */
+/* UAC2/A.17.13.3 WMA Decoder Control Selectors */
 #define WD_CONTROL_UNDEFINED			0x00
 #define WD_UNDERFLOW_CONTROL			0x01
 #define WD_OVERFLOW_CONTROL			0x02
 #define WD_DECODER_ERROR_CONTROL		0x03
 
-/* A.17.13.4 DTS Decoder Control Selectors */
+/* UAC2/A.17.13.4 DTS Decoder Control Selectors */
 #define DD_CONTROL_UNDEFINED			0x00
 #define DD_UNDERFLOW_CONTROL			0x01
 #define DD_OVERFLOW_CONTROL			0x02
 #define DD_DECODER_ERROR_CONTROL		0x03
 
-/* A.17.14 Endpoint Control Selectors */
+/* UAC2/A.17.14 Endpoint Control Selectors and UAC1/A.10.5 Endpoint Control Selectors */
 #define EP_CONTROL_UNDEFINED			0x00
+/* UAC2/A.17.14 Endpoint Control Selectors */
 #define EP_PITCH_CONTROL			0x01
 #define EP_DATA_OVERRUN_CONTROL			0x02
 #define EP_DATA_UNDERRUN_CONTROL		0x03
+/* UAC1/A.10.5 Endpoint Control Selectors */
+#define SAMPLING_FREQ_CONTROL			0x01
+#define PITCH_CONTROL				0x02
 
-/* 2.1 USB Terminal Types */
+/* UAC2/2.1 USB Terminal Types and UAC1/2.1 USB Terminal Types */
 #define USB_TERMINAL_UNDEFINED			0x0100
 #define USB_TERMINAL_STREAMING			0x0101
 #define USB_TERMINAL_VENDOR_SPECIFIC		0x01FF
 
-/* 2.2 Input Terminal Types */
+/* UAC2/2.2 Input Terminal Types and UAC1/2.2 Input Terminal Types */
 #define INPUT_TERMINAL_UNDEFINED			0x0200
 #define INPUT_TERMINAL_MICROPHONE			0x0201
 #define INPUT_TERMINAL_DESKTOP_MICROPHONE		0x0202
@@ -351,7 +432,7 @@ extern "C" {
 #define INPUT_TERMINAL_MICROPHONE_ARRAY			0x0205
 #define INPUT_TERMINAL_PROCESSING_MICROPHONE_ARRAY	0x0206
 
-/* 2.3 Output Terminal Types */
+/* UAC2/2.3 Output Terminal Types and UAC1/2.3 Output Terminal Types */
 #define OUTPUT_TERMINAL_UNDEFINED			0x0300
 #define OUTPUT_TERMINAL_SPEAKER				0x0301
 #define OUTPUT_TERMINAL_HEADPHONES			0x0302
@@ -361,7 +442,7 @@ extern "C" {
 #define OUTPUT_TERMINAL_COMMUNICATION_SPEAKER		0x0306
 #define OUTPUT_TERMINAL_LOW_FREQUENCY_EFFECTS_SPEAKER	0x0307
 
-/* 2.4 Bi-directional Terminal Types */
+/* UAC2/2.4 Bi-directional Terminal Types and UAC1/2.4 Bi-directional Terminal Types */
 #define BIDIRECTIONAL_UNDEFINED				0x0400
 #define HANDSET						0x0401
 #define HEADSET_BIDIRECTIONAL				0x0402
@@ -369,13 +450,13 @@ extern "C" {
 #define ECHO_SUPPRESSING_SPEAKERPHONE			0x0404
 #define ECHO_CANCELING_SPEAKERPHONE			0x0405
 
-/* 2.5 Telephony Terminal Types */
+/* UAC2/2.5 Telephony Terminal Types and UAC1/2.5 Telephony Terminal Types */
 #define TELEPHONY_UNDEFINED				0x0500
 #define PHONE_LINE					0x0501
 #define TELEPHONE					0x0502
 #define DOWN_LINE_PHONE					0x0503
 
-/* 2.6 External Terminal Types */
+/* UAC2/2.6 External Terminal Types and UAC1/2.6 External Terminal Types */
 #define EXTERNAL_UNDEFINED				0x0600
 #define ANALOG_CONNECTOR				0x0601
 #define DIGITAL_AUDIO_INTERFACE				0x0602
@@ -384,18 +465,18 @@ extern "C" {
 #define SPDIF_INTERFACE					0x0605
 #define IEEE_1394_DA_STREAM				0x0606
 #define IEEE_1394_DV_STREAM_SOUNDTRACK			0x0607
+/* UAC2/2.6 External Terminal Types */
 #define ADAT_LIGHTPIPE					0x0608
 #define TDIF						0x0609
 #define MADI						0x060A
 
-/* 2.7 Embedded Function Terminal Types */
+/* UAC2/2.7 Embedded Function Terminal Types and UAC1/2.7 Embedded Function Terminal Types */
 #define EMBEDDED_UNDEFINED				0x0700
 #define LEVEL_CALIBRATION_NOISE_SOURCE			0x0701
 #define EQUALIZATION_NOISE				0x0702
 #define CD_PLAYER					0x0703
 #define DAT						0x0704
 #define DCC						0x0705
-#define COMPRESSED_AUDIO_PLAYER				0x0706
 #define ANALOG_TAPE					0x0707
 #define PHONOGRAPH					0x0708
 #define VCR_AUDIO					0x0709
@@ -409,35 +490,48 @@ extern "C" {
 #define RADIO_TRANSMITTER				0x0711
 #define MULTI_TRACK_RECORDER				0x0712
 #define SYNTHESIZER					0x0713
+/* UAC2/2.7 Embedded Function Terminal Types */
+#define COMPRESSED_AUDIO_PLAYER				0x0706
 #define PIANO						0x0714
 #define GUITAR						0x0715
 #define DRUMS_RHYTHM					0x0716
 #define OTHER_MUSICAL_INSTRUMENT			0x0717
+/* UAC1/2.7 Embedded Function Terminal Types */
+#define MINIDISK					0x0706
 
-/* A.1 Format Type Codes */
+/* UAC2/A.1 Format Type Codes and UAC1/A.2 Format Type Codes */
 #define FORMAT_TYPE_UNDEFINED			0
 #define FORMAT_TYPE_I				1
 #define FORMAT_TYPE_II				2
 #define FORMAT_TYPE_III				3
+/* UAC2/A.1 Format Type Codes */
 #define FORMAT_TYPE_IV				4
 #define EXT_FORMAT_TYPE_I			129
 #define EXT_FORMAT_TYPE_II			130
 #define EXT_FORMAT_TYPE_III			131
 
-/* A.2.1 Audio Data Format Type I Bit Allocations */
-#define TYPE_I_PCM				BIT(0)
-#define TYPE_I_PCM8				BIT(1)
-#define TYPE_I_IEEE_FLOAT			BIT(2)
-#define TYPE_I_ALAW				BIT(3)
-#define TYPE_I_MULAW				BIT(4)
-#define TYPE_I_RAW_DATA				BIT(31)
+/* UAC2/A.2.1 Audio Data Format Type I Bit Allocations */
+#define UAC2_TYPE_I_PCM				BIT(0)
+#define UAC2_TYPE_I_PCM8			BIT(1)
+#define UAC2_TYPE_I_IEEE_FLOAT			BIT(2)
+#define UAC2_TYPE_I_ALAW			BIT(3)
+#define UAC2_TYPE_I_MULAW			BIT(4)
+#define UAC2_TYPE_I_RAW_DATA			BIT(31)
+/* UAC1/A.1.1 Audio Data Format Type I Codes */
+#define UAC1_TYPE_I_UNDEFINED			0x0000
+#define UAC1_TYPE_I_PCM				0x0001
+#define UAC1_TYPE_I_PCM8			0x0002
+#define UAC1_TYPE_I_IEEE_FLOAT			0x0003
+#define UAC1_TYPE_I_ALAW			0x0004
+#define UAC1_TYPE_I_MULAW			0x0005
 
-/* A.2.2 Audio Data Format Type II Bit Allocations */
+/* UAC2/A.2.2 Audio Data Format Type II Bit Allocations */
 #define TYPE_II_MPEG				BIT(0)
 #define TYPE_II_AC3				BIT(1)
 #define TYPE_II_WMA				BIT(2)
 #define TYPE_II_DTS				BIT(3)
 #define TYPE_II_RAW_DATA			BIT(31)
+/* TODO: The next are not reviewed. */
 
 /* A.2.3 Audio Data Format Type III Bit Allocations */
 #define TYPE_III_IEC61937_AC3			BIT(0)
@@ -517,6 +611,9 @@ extern "C" {
 #define UAC2_PARAM_BLOCK_LAYOUT_1		1
 #define UAC2_PARAM_BLOCK_LAYOUT_2		2
 #define UAC2_PARAM_BLOCK_LAYOUT_3		3
+
+/* UAC1 */
+#define UAC1_PARAM_LAYOUT_3BYTES		4
 
 /**
  * @brief Audio Control Interface Header Descriptor (4.7.2)
@@ -733,16 +830,6 @@ struct uac2_as_general_descriptor {
 } __packed;
 
 /**
- * @brief common Format Type Descriptor
- */
-struct uac2_format_type_common_descriptor {
-	uint8_t bLength;
-	uint8_t bDescriptorType;
-	uint8_t bDescriptorSubtype;
-	uint8_t bFormatType;
-} __packed;
-
-/**
  * @brief Type I Format Type Descriptor (USB Audio Data Formats 2.3.1.6)
  */
 struct uac2_format_type_i_descriptor {
@@ -856,6 +943,17 @@ struct uac2_layout3_range {
 	uint32_t dMIN;
 	uint32_t dMAX;
 	uint32_t dRES;
+} __packed;
+
+/**
+ * @brief common Format Type Descriptor
+ * TODO: Check if correct.
+ */
+struct uac2_format_type_common_descriptor {
+	uint8_t bLength;
+	uint8_t bDescriptorType;
+	uint8_t bDescriptorSubtype;
+	uint8_t bFormatType;
 } __packed;
 
 /**
