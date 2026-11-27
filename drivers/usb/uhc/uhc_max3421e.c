@@ -360,6 +360,7 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 				const uint8_t ep)
 {
 	struct max3421e_data *priv = uhc_get_private(dev);
+	const struct max3421e_config *config = dev->config;
 	const uint8_t ep_idx = USB_EP_GET_IDX(ep);
 	const uint8_t prev_hien = priv->hien;
 	int ret;
@@ -374,7 +375,7 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 	if (unlikely(ret)) {
 		return ret;
 	}
-	k_sem_reset(&priv->irq_sem);
+	//k_sem_reset(&priv->irq_sem);
 
 	/*
 	 * MAX3421E detects the end of the ISO transfer by the amount of data we've loaded in its
@@ -383,13 +384,14 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 	 * case we are required to send zero bytes of data (that is, write zero to SNDBC).
 	 */
 	const uint32_t spi_tx_count = (buf->len / MAX3421E_MAX_EP_SIZE) + 1;
-
+	k_sched_lock();
 	for (uint32_t spi_tx = 0; spi_tx < spi_tx_count; spi_tx++) {
 		const size_t len = MIN(MAX3421E_MAX_EP_SIZE, buf->len);
 
 		/* Wait for one of the FIFOs to become empty. */
 		if (spi_tx > 1) {
-			k_sem_take(&priv->irq_sem, K_FOREVER);
+			//k_sem_take(&priv->irq_sem, K_FOREVER);
+			while (!gpio_pin_get_dt(&config->dt_int)) {}
 		}
 
 		LOG_DBG("iso out %p %u/%u", buf, len, buf->len);
@@ -410,7 +412,7 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 		 * Reset the semaphore so we can wait for a new SNDBAV event on the next transfer.
 		 */
 		if (spi_tx == 1) {
-			k_sem_reset(&priv->irq_sem);
+			//k_sem_reset(&priv->irq_sem);
 		}
 
 		/*
@@ -424,6 +426,7 @@ static int max3421e_tx_iso_data(const struct device *dev, struct net_buf *const 
 			}
 		}
 	}
+	k_sched_unlock();
 
 	k_sem_reset(&priv->irq_sem);
 	ret = max3421e_set_hien(dev, prev_hien);
@@ -778,6 +781,7 @@ static int max3421e_handle_hxfrdn(const struct device *dev)
 	case MAX3421E_HR_TOGERR:
 		if (xfer->type == USB_EP_TYPE_ISO) {
 			LOG_WRN("ISO over/underrun");
+			max3421e_xfer_drop_active(dev, -ETIMEDOUT);
 		} else {
 			LOG_WRN("Toggle error");
 		}
